@@ -3904,12 +3904,38 @@ local function activateGuiButton(button)
     if not button or not button:IsA("GuiButton") or not button.Visible then
         return false, "button is not available"
     end
-    if type(firesignal)~="function" then
-        return false, "executor does not provide firesignal for dialog button activation"
+    local fired = false
+    if type(firesignal) == "function" then
+        for _, sigName in ipairs({"Activated", "MouseButton1Click"}) do
+            local ok = pcall(firesignal, button[sigName])
+            if ok then fired = true end
+        end
     end
-    local ok,err=pcall(firesignal,button.Activated)
-    if ok then return true end
-    return false, "button activation failed: "..tostring(err)
+    if type(getconnections) == "function" then
+        for _, sigName in ipairs({"Activated", "MouseButton1Click"}) do
+            local okC, cs = pcall(getconnections, button[sigName])
+            if okC and type(cs) == "table" then
+                for _, cn in ipairs(cs) do
+                    local okF = pcall(function() cn:Fire() end)
+                    if okF then fired = true end
+                end
+            end
+        end
+    end
+    if not fired then
+        local okVIM, VIM = pcall(function() return game:GetService("VirtualInputManager") end)
+        if okVIM and VIM and button.AbsoluteSize.X > 1 and button.AbsoluteSize.Y > 1 then
+            local pos = button.AbsolutePosition + button.AbsoluteSize * 0.5
+            local okTap = pcall(function()
+                VIM:SendMouseButtonEvent(pos.X, pos.Y, 0, true, game, 1)
+                task.wait(0.04)
+                VIM:SendMouseButtonEvent(pos.X, pos.Y, 0, false, game, 1)
+            end)
+            if okTap then fired = true end
+        end
+    end
+    if fired then return true end
+    return false, "button activation unavailable on this executor"
 end
 local function hasNetworkOwnership(part)
     if not part then return false end
@@ -3924,7 +3950,10 @@ local castRF = net:FindFirstChild("RF/FishingRod/Cast")
 local shakeRE = net:FindFirstChild("RE/LureShake/Shake")
 local sellRF = events:FindFirstChild("SellAll")
 local reelController
-pcall(function() reelController = mobileSupport.requireIsolated(RS.client.legacyControllers.ReelController) end)
+pcall(function() reelController = require(RS.client.legacyControllers.ReelController) end)
+if not reelController then
+    pcall(function() reelController = mobileSupport.requireIsolated(RS.client.legacyControllers.ReelController) end)
+end
 
 local Window = SN:CreateWindow({
     Title = "Zlaix Hub",
@@ -10387,8 +10416,61 @@ end)();
         if rejectedCasts>=3 then return false,"Server rejected three casts at this spot; task will be postponed" end
         return true
     end
+    local function isFarmZoneBlockedByName(locName)
+        local low=string.lower(tostring(locName or ""))
+        if low=="" or low=="none" then return true end
+        for _,bad in ipairs({"smurf","lucky event","animals1","jurassic","toxic grove","april","easter","halloween","fischfright","valentine","admin","limited","event pool","test","dev","cutscene","lobby","tutorial","vertigo","depths","the depths","desolate","brine","atlantis","abyssal","mariana","calm zone","veil","zenith","northern","glacial","cryogenic","frigid","summit","scoria","obsidian","cultist","apollo","poseidon","luminescent","underground","music venue","ancient archives","treasure island","second sea","sea 2"}) do
+            if string.find(low,bad,1,true) then return true end
+        end
+        if string.find(low,"skycrest",1,true) or string.find(low,"above the clouds",1,true) then
+            local okU,unlocked=pcall(function()
+                if type(getgenv().SNHubIsGlidingUnlocked)=="function" then return getgenv().SNHubIsGlidingUnlocked() end
+                return false
+            end)
+            if not (okU and unlocked) then return true end
+        end
+        return false
+    end
+    local function holdNormalEquippedRod()
+        local cur=rod()
+        if cur and cur.Parent==player.Character then
+            preferredRod=cur.Name
+            return true,cur.Name
+        end
+        local c=player.Character
+        local h=c and c:FindFirstChildOfClass("Humanoid")
+        local bp=player:FindFirstChildOfClass("Backpack")
+        if not (h and h.Health>0 and bp) then return false,"Character or backpack not ready" end
+        local wantedName=nil
+        pcall(function()
+            local ps=workspace:FindFirstChild("PlayerStats")
+            local st=ps and ps:FindFirstChild(player.Name) and ps[player.Name]:FindFirstChild("T") and ps[player.Name].T:FindFirstChild(player.Name) and ps[player.Name].T[player.Name]:FindFirstChild("Stats")
+            local rv=st and st:FindFirstChild("rod")
+            if rv and tostring(rv.Value)~="" then wantedName=tostring(rv.Value) end
+        end)
+        local tool=wantedName and bp:FindFirstChild(wantedName)
+        if not (tool and tool:IsA("Tool") and tool:FindFirstChild("values")) then
+            for _,ch in ipairs(bp:GetChildren()) do
+                if ch:IsA("Tool") and ch:FindFirstChild("values") then tool=ch break end
+            end
+        end
+        if not tool then return false,"No fishing rod found in your hotbar/backpack" end
+        pcall(function() h:EquipTool(tool) end)
+        local dl=os.clock()+2.5
+        repeat task.wait(0.08) cur=rod() until (cur and cur.Parent==player.Character) or not alive() or os.clock()>=dl
+        if cur and cur.Parent==player.Character then
+            preferredRod=cur.Name
+            return true,cur.Name
+        end
+        return false,"Could not equip your current rod ("..tool.Name..")"
+    end
     function P.RankZones(mode)
         local regions={}
+        local loadedZones={}
+        local zf=mobileSupport.getFishingZones()
+        for _,z in ipairs(zf and zf:GetChildren() or {}) do
+            if z:IsA("BasePart") then loadedZones[string.lower(z.Name)]=true end
+        end
         for name,data in pairs(library and library.fish or {}) do
             if type(data)=="table" and not data.NonFish and not data.Unregistered and not data.FromLimited and not data.IsLimitedBestiary and P.Method(name)=="Rod" then
                 local chance=tonumber(data.Chance) or 0
@@ -10396,8 +10478,8 @@ end)();
                 if chance>0 and chance<math.huge and value>0 and value<math.huge then
                     local places=type(data.From)=="table" and data.From or {data.From}
                     for _,loc in ipairs(places) do
-                        if type(loc)=="string" and loc~="None" and loc~="" then
-                            local r=regions[loc] or {loc=loc,sum=0,weight=0,count=0}
+                        if type(loc)=="string" and not isFarmZoneBlockedByName(loc) then
+                            local r=regions[loc] or {loc=loc,sum=0,weight=0,count=0,loaded=loadedZones[string.lower(loc)]==true}
                             r.sum+=chance*value r.weight+=chance r.count+=1
                             regions[loc]=r
                         end
@@ -10413,7 +10495,15 @@ end)();
                 table.insert(out,region)
             end
         end
-        table.sort(out,function(a,b) return a.score>b.score end)
+        table.sort(out,function(a,b)
+            if a.loaded~=b.loaded then return a.loaded end
+            return a.score>b.score
+        end)
+        for _,fallbackLoc in ipairs({"Ancient Isle","Grand Reef","Forsaken Shores","Ocean","Roslit Bay","Moosewood"}) do
+            local exists=false
+            for _,r in ipairs(out) do if r.loc==fallbackLoc then exists=true break end end
+            if not exists then table.insert(out,{loc=fallbackLoc,score=100,avg=100,count=10,loaded=loadedZones[string.lower(fallbackLoc)]==true}) end
+        end
         return out
     end
     function P.RunFarm(mode,active,target)
@@ -10432,11 +10522,18 @@ end)();
                 if (blocked[region.loc] or 0)<=os.clock() then
                     P.Stop()
                     if autoFishingToggle:Get() then autoFishingToggle:Set(false) end
-                    report("Preparing Titan farm: "..mode.." at "..region.loc)
-                    local gear,why=P.EnsureGear(region.loc,active)
-                    local rodOk=gear and P.EquipRodFor(nil)
+                    report("Preparing boat farm: "..mode.." at "..region.loc)
+                    local gear,gearWhy=P.EnsureGear(region.loc,active)
+                    if not gear and #P.RequiredGear(region.loc)==0 then gear=true end
+                    local rodOk,rodWhy=holdNormalEquippedRod()
+                    if not rodOk then
+                        final="Rod error: "..tostring(rodWhy)
+                        report(final)
+                        break
+                    end
                     local route=getgenv().SNHubRouteToWaterSpot
-                    local ok=gear and rodOk and type(route)=="function"
+                    local ok=gear and type(route)=="function"
+                    local why=gearWhy or "Boat router not ready"
                     if ok then ok,why=route({}, {region.loc},false) end
                     if ok then
                         reached=true
@@ -10448,14 +10545,20 @@ end)();
                         local protect=getgenv().SNHubProtectProgressionFish
                         if mode=="Coins" and type(protect)=="function" then protect() end
                         if SN.Flags.AutoSell then SN.Flags.AutoSell:Set(mode=="Coins") end
+                        holdNormalEquippedRod()
                         autoFishingToggle:Set(true)
                         local lastValue=value()
+                        local lastCatches=caughtCount()
                         local advancedAt=os.clock()
                         local startValue=lastValue
+                        local startCatches=lastCatches
                         local startAt=os.clock()
                         while continuing(active) and (not target or value()<target) do
-                            if value()>lastValue then lastValue=value() advancedAt=os.clock() end
-                            report(string.format("%s farm: %s | gained %.0f in %.0fs | estimated reward/catch %.0f",mode,region.loc,value()-startValue,os.clock()-startAt,region.score))
+                            local curVal=value()
+                            local curCatches=caughtCount()
+                            if curVal>lastValue then lastValue=curVal advancedAt=os.clock() end
+                            if curCatches>lastCatches then lastCatches=curCatches advancedAt=os.clock() end
+                            report(string.format("%s farm: %s | +%d fish | gained %.0f in %.0fs | est/catch %.0f",mode,region.loc,curCatches-startCatches,curVal-startValue,os.clock()-startAt,region.score))
                             if rejectedCasts>=3 or os.clock()-advancedAt>180 then
                                 blocked[region.loc]=os.clock()+300
                                 final="No confirmed progress; rotating from "..region.loc
@@ -10468,12 +10571,12 @@ end)();
                         if target and value()>=target then final="Farm target confirmed: "..tostring(value()) break end
                     else
                         blocked[region.loc]=os.clock()+300
-                        report("Farm zone blocked: "..region.loc.." - "..tostring(why))
+                        report("Farm zone skipped: "..region.loc.." - "..tostring(why))
                     end
                 end
             end
             if target and value()>=target then break end
-            if not reached then final="No accessible farm zone: inspect gear/unlock requirements" break end
+            if not reached then final="No accessible farm zone: check owned boat & Moosewood access" break end
         end
         if autoFishingToggle:Get() then autoFishingToggle:Set(false) end
         if SN.Flags.AutoSell and SN.Flags.AutoSell:Get() then SN.Flags.AutoSell:Set(false) end
@@ -12525,6 +12628,7 @@ local totemAmount=1
 local autoAuroraBuyAmount=25
 local autoAuroraMinStock=5
 local autoBuySundialOn=true
+local autoNorthstarFirst=true
 local autoSundialBuyAmount=20
 local autoTotemPurchaseBusy=false
 local totemDataController
@@ -12562,7 +12666,10 @@ end
 totemShopCard:CreateButton({Name="Buy Selected Totem",Callback=function() safeCall("Totem Purchase",function() return withPurchase(buyTotem) end) end})
 
 local autoTotemStatus=autoTotemCard:CreateLabel("Auto Totem: OFF")
-local autoTotemStockLabel=autoTotemCard:CreateLabel("Stock: Aurora - | Sundial - | Time: -")
+local autoTotemStockLabel=autoTotemCard:CreateLabel("Stock: Northstar - | Aurora - | Sundial - | Time: -")
+autoTotemCard:CreateToggle({Name="Use Northstar Borealis First (Then Aurora)",Default=true,Flag="AutoNorthstarFirst",Callback=function(on)
+    autoNorthstarFirst=on
+end})
 autoTotemCard:CreateSlider({Name="Auto-Buy Aurora Stock Threshold",Min=0,Max=25,Default=5,Step=1,Suffix=" totem",Flag="AutoAuroraMinStock",Callback=function(n)
     autoAuroraMinStock=math.clamp(math.floor(tonumber(n) or 5),0,25)
 end})
@@ -12572,7 +12679,7 @@ end})
 autoTotemCard:CreateToggle({Name="Auto-Buy Sundial When Low (<=3)",Default=true,Flag="AutoBuySundial",Callback=function(on)
     autoBuySundialOn=on
 end})
-autoTotemCard:CreateParagraph({Title="How Auto Aurora + Sundial Works",Content="• Daytime: automatically uses Sundial Totem to speed up toward Night (also detects already-accelerated time).\n• Nighttime: immediately uses Aurora Totem whenever Night is detected and Aurora is not active.\n• Auto Restock: when Aurora <= threshold (or Sundial <= 3), auto-buys from Vertigo/Sunstone and returns to your previous spot."})
+autoTotemCard:CreateParagraph({Title="How Auto Northstar + Aurora + Sundial Works",Content="• Daytime: uses Sundial Totem (max 2 tries/day) to fast-forward to Night.\n• Nighttime: uses Northstar Borealis Totem first; when Northstar runs out, automatically switches to Aurora Totem.\n• Anti-Spam Protection: if Northstar/Aurora/Starfall/special weather is already active or fails after 2 tries, waits quietly until the next Day/Night cycle.\n• Auto Restock: auto-buys Aurora at Vertigo (and Sundial at Sunstone) when stock is low."})
 
 local function ownedTotemCount(name)
     if not totemDataController then
@@ -12656,6 +12763,16 @@ local function isTotemInUse()
     return (tonumber(worldVal("totemInUse")) or 0)>0
 end
 
+local function northstarIsActive()
+    for _,w in ipairs(activeWeatherList()) do
+        local lw=string.lower(w)
+        if lw=="northstar borealis" or string.find(lw,"northstar",1,true) then
+            return true
+        end
+    end
+    return false
+end
+
 local function auroraIsActive()
     -- IMPORTANT: Do NOT check workspace.active.constant["Aurora Borealis"] because that model is permanently present even during Rain/Clear!
     for _,w in ipairs(activeWeatherList()) do
@@ -12716,6 +12833,7 @@ local function activateTotem(name)
         repeat
             task.wait(0.1)
             if ownedTotemCount(name)<before then confirmed=true break end
+            if name=="Northstar Borealis Totem" and northstarIsActive() then confirmed=true break end
             if name=="Aurora Totem" and auroraIsActive() then confirmed=true break end
             if name=="Sundial Totem" and (isNightNow() or isTimeSpedUp()) then confirmed=true break end
             if isTotemInUse() then confirmed=true break end
@@ -12802,6 +12920,10 @@ local function autoBuySundial()
     return autoBuySpecificTotem("Sundial Totem",autoSundialBuyAmount,"Sunstone",Vector3.new(-1148,134,-1075))
 end
 
+autoTotemCard:CreateButton({Name="Use Northstar Borealis Now",Callback=function()
+    local ok,why=activateTotem("Northstar Borealis Totem")
+    autoTotemStatus:SetText(ok and "Auto Totem: Northstar Borealis Totem activated!" or ("Auto Totem: "..tostring(why)))
+end})
 autoTotemCard:CreateButton({Name="Use Aurora Totem Now",Callback=function()
     local ok,why=activateTotem("Aurora Totem")
     autoTotemStatus:SetText(ok and "Auto Totem: Aurora Totem activated!" or ("Auto Totem: "..tostring(why)))
@@ -12811,34 +12933,50 @@ autoTotemCard:CreateButton({Name="Use Sundial Totem Now",Callback=function()
     autoTotemStatus:SetText(ok and "Auto Totem: Sundial Totem activated!" or ("Auto Totem: "..tostring(why)))
 end})
 
-autoTotemCard:CreateToggle({Name="Auto Aurora + Sundial Cycle",Default=false,Flag="AutoAuroraTotem",Callback=function(on,active)
+autoTotemCard:CreateToggle({Name="Auto Northstar + Aurora + Sundial",Default=false,Flag="AutoAuroraTotem",Callback=function(on,active)
     if not on then autoTotemStatus:SetText("Auto Totem: OFF") return end
     local lastSundialAttempt=-math.huge
     local lastAuroraAttempt=-math.huge
     local lastPurchaseAttempt=-math.huge
     local lastSundialBuyAttempt=-math.huge
     local sundialUsedThisDay=false
+    local sundialAttemptsThisDay=0
     local auroraUsedThisNight=false
+    local auroraAttemptsThisNight=0
+    local auroraLockedThisNight=false
     local prevCycle=currentCycle()
     local lastErrorAt=0
-    autoTotemStatus:SetText("Auto Totem: monitoring Day/Night cycle, Aurora & totem stock")
+    local function isAuroraBlockedWeather(w)
+        local low=string.lower(tostring(w or ""))
+        if low=="" or low=="clear" or low=="rain" or low=="windy" or low=="foggy" or low=="cloudy" or low=="snow" then return false end
+        for _,kw in ipairs({"aurora","northstar","starfall","star","eclipse","rainbow","meteor","moon","blood","solar","celestial","luminous","firefl","surge","fischmas","winter","festival","event","galaxy","cosmic"}) do
+            if string.find(low,kw,1,true) then return true end
+        end
+        return false
+    end
+    autoTotemStatus:SetText("Auto Totem: monitoring Day/Night cycle, Northstar, Aurora & Sundial")
     while active() and alive() do
         local ok,err=pcall(function()
+            local northstarCount=ownedTotemCount("Northstar Borealis Totem")
             local auroraCount=ownedTotemCount("Aurora Totem")
             local sundialCount=ownedTotemCount("Sundial Totem")
-            local cycle=currentCycle()
             local weather=currentWeather()
             local night=isNightNow()
+            local northstarOn=northstarIsActive()
             local auroraOn=auroraIsActive()
             local spedUp=isTimeSpedUp()
-            autoTotemStockLabel:SetText(string.format("Stock: Aurora %d | Sundial %d | %s (%.1fh) · %s",auroraCount,sundialCount,night and "Night" or "Day",LightingService.ClockTime,auroraOn and "AURORA ACTIVE" or weather))
+            local weatherTag=northstarOn and "NORTHSTAR ACTIVE" or (auroraOn and "AURORA ACTIVE" or weather)
+            autoTotemStockLabel:SetText(string.format("Stock: Northstar %d | Aurora %d | Sundial %d | %s (%.1fh) · %s",northstarCount,auroraCount,sundialCount,night and "Night" or "Day",LightingService.ClockTime,weatherTag))
 
-            -- Detect instant Day -> Night transition so Aurora fires immediately!
+            -- Reset per-cycle counters ONLY when Day <-> Night actually transitions
             if prevCycle~="Night" and night then
                 auroraUsedThisNight=false
+                auroraAttemptsThisNight=0
+                auroraLockedThisNight=false
                 lastAuroraAttempt=-math.huge
             elseif prevCycle=="Night" and not night then
                 sundialUsedThisDay=false
+                sundialAttemptsThisDay=0
                 lastSundialAttempt=-math.huge
             end
             prevCycle=night and "Night" or "Day"
@@ -12871,60 +13009,92 @@ autoTotemCard:CreateToggle({Name="Auto Aurora + Sundial Cycle",Default=false,Fla
                 end
             end
 
-            -- 3. DAYTIME: Use Sundial Totem to skip directly to Night
+            -- 3. DAYTIME: Use Sundial Totem (max 2 tries per day) to skip to Night
             if not night then
                 auroraUsedThisNight=false
+                auroraAttemptsThisNight=0
+                auroraLockedThisNight=false
                 if spedUp then
-                    autoTotemStatus:SetText("Auto Totem: Daytime accelerated (Sundial active) · waiting for Night for Aurora...")
+                    autoTotemStatus:SetText("Auto Totem: Daytime accelerated (Sundial active) · waiting for Night...")
                     return
                 end
                 if isTotemInUse() then
-                    autoTotemStatus:SetText("Auto Totem: waiting for other totem to finish...")
+                    autoTotemStatus:SetText("Auto Totem: waiting for active totem to finish...")
                     return
                 end
-                if sundialCount>0 and not sundialUsedThisDay and os.clock()-lastSundialAttempt>=10 then
+                if sundialUsedThisDay or sundialAttemptsThisDay>=2 then
+                    autoTotemStatus:SetText("Auto Totem: Day · idle (waiting for next Night cycle)")
+                    return
+                end
+                if sundialCount>0 and os.clock()-lastSundialAttempt>=8 then
                     lastSundialAttempt=os.clock()
-                    autoTotemStatus:SetText("Auto Totem: Daytime detected · activating Sundial Totem...")
+                    sundialAttemptsThisDay+=1
+                    autoTotemStatus:SetText(string.format("Auto Totem: Daytime · activating Sundial (%d/2)...",sundialAttemptsThisDay))
                     local used,useReason=activateTotem("Sundial Totem")
                     if used then
                         sundialUsedThisDay=true
                         autoTotemStatus:SetText("Auto Totem: Sundial active! Waiting for Night...")
+                    elseif sundialAttemptsThisDay>=2 then
+                        autoTotemStatus:SetText("Auto Totem: Sundial blocked (2/2 tries) · waiting for Night...")
                     else
-                        autoTotemStatus:SetText("Auto Totem: retrying Sundial — "..tostring(useReason))
+                        autoTotemStatus:SetText("Auto Totem: Sundial try 1/2 failed ("..tostring(useReason)..") · 1 retry left")
                     end
                 elseif sundialCount<=0 then
                     autoTotemStatus:SetText("Auto Totem: Day · 0 Sundials left, waiting for natural Night")
-                elseif sundialUsedThisDay then
-                    autoTotemStatus:SetText("Auto Totem: Sundial already used · waiting for Night...")
                 end
                 return
             end
 
-            -- 4. NIGHTTIME: Immediately activate Aurora Totem if Aurora Borealis is not active!
+            -- 4. NIGHTTIME: Northstar Borealis first (if owned & enabled), else Aurora Totem; max 2 tries then idle until next cycle!
             sundialUsedThisDay=false
-            if auroraOn then
-                autoTotemStatus:SetText("Auto Totem: Night · Aurora Borealis ACTIVE! (Aurora Stock: "..tostring(auroraCount)..")")
+            sundialAttemptsThisDay=0
+            if northstarOn then
+                auroraUsedThisNight=true
+                autoTotemStatus:SetText("Auto Totem: Night · Northstar Borealis ACTIVE! (Northstar: "..tostring(northstarCount).." | Aurora: "..tostring(auroraCount)..")")
                 return
             end
-            if auroraCount<=0 then
-                autoTotemStatus:SetText("Auto Totem: Night · 0 Aurora left, waiting for restock")
+            if auroraOn then
+                auroraUsedThisNight=true
+                autoTotemStatus:SetText("Auto Totem: Night · Aurora Borealis ACTIVE! (Northstar: "..tostring(northstarCount).." | Aurora: "..tostring(auroraCount)..")")
+                return
+            end
+            if isAuroraBlockedWeather(weather) then
+                auroraLockedThisNight=true
+                autoTotemStatus:SetText("Auto Totem: Night · special weather ("..tostring(weather)..") active — idle until next Day/Night cycle")
+                return
+            end
+            if auroraUsedThisNight or auroraLockedThisNight or auroraAttemptsThisNight>=2 then
+                autoTotemStatus:SetText("Auto Totem: Night · totem unavailable (2/2 tries · "..tostring(weather)..") — idle until next Day/Night")
+                return
+            end
+            local chosenNightTotem=nil
+            if autoNorthstarFirst and northstarCount>0 then
+                chosenNightTotem="Northstar Borealis Totem"
+            elseif auroraCount>0 then
+                chosenNightTotem="Aurora Totem"
+            end
+            if not chosenNightTotem then
+                autoTotemStatus:SetText("Auto Totem: Night · 0 Northstar & 0 Aurora left, waiting for restock")
                 return
             end
             if isTotemInUse() then
                 autoTotemStatus:SetText("Auto Totem: Night · waiting for totem cooldown...")
                 return
             end
-            if not auroraUsedThisNight or os.clock()-lastAuroraAttempt>=15 then
-                if os.clock()-lastAuroraAttempt>=5 then
-                    lastAuroraAttempt=os.clock()
-                    autoTotemStatus:SetText("Auto Totem: Night detected! Activating Aurora Totem immediately...")
-                    local used,useReason=activateTotem("Aurora Totem")
-                    if used then
-                        auroraUsedThisNight=true
-                        autoTotemStatus:SetText("Auto Totem: Aurora Totem ACTIVE at Night!")
-                    else
-                        autoTotemStatus:SetText("Auto Totem: retrying Aurora — "..tostring(useReason))
-                    end
+            if os.clock()-lastAuroraAttempt>=6 then
+                lastAuroraAttempt=os.clock()
+                auroraAttemptsThisNight+=1
+                autoTotemStatus:SetText(string.format("Auto Totem: Night · activating %s (%d/2)...",chosenNightTotem,auroraAttemptsThisNight))
+                local used,useReason=activateTotem(chosenNightTotem)
+                task.wait(0.35)
+                if used or northstarIsActive() or auroraIsActive() then
+                    auroraUsedThisNight=true
+                    autoTotemStatus:SetText("Auto Totem: "..chosenNightTotem.." ACTIVE at Night!")
+                elseif auroraAttemptsThisNight>=2 then
+                    auroraLockedThisNight=true
+                    autoTotemStatus:SetText("Auto Totem: "..chosenNightTotem.." blocked after 2/2 tries ("..tostring(weather)..") — waiting for next Day/Night")
+                else
+                    autoTotemStatus:SetText("Auto Totem: "..chosenNightTotem.." try 1/2 failed ("..tostring(useReason)..") · 1 retry left")
                 end
             end
         end)
@@ -16176,23 +16346,70 @@ local function boatInventory()
     root=root and root:FindFirstChild(player.Name)
     return root and root:FindFirstChild("Boats")
 end
-local selectedEventBoat="Titan"
+local selectedEventBoat="Auto"
 local function ownedEventBoats()
     local names={"Auto"}
     local inventory=boatInventory()
     for _,entry in ipairs(inventory and inventory:GetChildren() or {}) do
         if vesselCatalog[entry.Name] then table.insert(names,entry.Name) end
     end
-    table.sort(names)
+    table.sort(names,function(a,b)
+        if a=="Auto" then return true end
+        if b=="Auto" then return false end
+        return a<b
+    end)
     return names
 end
-local boatDropdown=eventTab:CreateDropdown({Name="Select Owned Boat",Options={"Titan"},Default="Titan",Flag="EventBoat",Callback=function() selectedEventBoat="Titan" end})
+local function pickOwnedBoatName(inventory)
+    if not inventory then return nil end
+    if selectedEventBoat and selectedEventBoat~="" and selectedEventBoat~="Auto" and inventory:FindFirstChild(selectedEventBoat) then
+        return selectedEventBoat
+    end
+    if inventory:FindFirstChild("Titan") then return "Titan" end
+    local bestName,bestSpd=nil,-1
+    for _,entry in ipairs(inventory:GetChildren()) do
+        local info=vesselCatalog and vesselCatalog[entry.Name]
+        local spd=info and tonumber(info.MaxSpeed) or 0
+        if not bestName or spd>bestSpd then
+            bestName=entry.Name
+            bestSpd=spd
+        end
+    end
+    return bestName
+end
+local function closeShipwrightUI()
+    pcall(function()
+        local swGui=player.PlayerGui:FindFirstChild("hud") and player.PlayerGui.hud:FindFirstChild("safezone") and player.PlayerGui.hud.safezone:FindFirstChild("shipwright")
+        if swGui then swGui.Visible=false end
+        local opts=player.PlayerGui:FindFirstChild("options")
+        local sz=opts and opts:FindFirstChild("safezone")
+        if opts and opts.Enabled and sz then
+            for _,opt in ipairs(sz:GetChildren()) do
+                if opt.Name~="template" then
+                    local lbl=opt:FindFirstChild("text") or opt:FindFirstChildWhichIsA("TextLabel",true)
+                    local btn=opt:FindFirstChild("button") or opt:FindFirstChildWhichIsA("GuiButton",true)
+                    local txt=string.lower(tostring(lbl and lbl.Text or ""))
+                    if btn and (string.find(txt,"nevermind",1,true) or string.find(txt,"leave",1,true) or string.find(txt,"bye",1,true)) then
+                        pcall(activateGuiButton,btn)
+                        break
+                    end
+                end
+            end
+        end
+        local bpGui=player.PlayerGui:FindFirstChild("backpack")
+        if bpGui then bpGui.Enabled=true end
+        local closeRE=net:FindFirstChild("RE/Boats/Close")
+        if closeRE and closeRE:IsA("RemoteEvent") then closeRE:FireServer() end
+    end)
+end
+local boatDropdown=eventTab:CreateDropdown({Name="Select Owned Boat",Options=ownedEventBoats(),Default="Auto",Flag="EventBoat",Callback=function(v) selectedEventBoat=tostring(v or "Auto") end})
 eventTab:CreateButton({Name="Refresh Owned Boats",Callback=function() boatDropdown:Refresh(ownedEventBoats(),true) end})
 local function spawnFreeBoat(forceSpawn,preferMoosewood)
     if not (boatPhysics and boatSpawnRF) then return false,"boat system unavailable" end
     local boat=ownBoat()
     preferMoosewood=true
-    if not forceSpawn and boat and boat.Instance.Name=="Titan" then eventBoat=boat.Instance return true end
+    local wantedNow=pickOwnedBoatName(boatInventory())
+    if not forceSpawn and boat and (not wantedNow or boat.Instance.Name==wantedNow) then eventBoat=boat.Instance return true end
     local c=player.Character
     local root=(c and c:FindFirstChild("HumanoidRootPart")) :: BasePart?
     local h=c and c:FindFirstChildOfClass("Humanoid")
@@ -16326,7 +16543,8 @@ local function spawnFreeBoat(forceSpawn,preferMoosewood)
         end
         -- Re-enable ProximityPromptService if stuck disabled before triggering Shipwright prompt
         pcall(function()
-            local ppc=mobileSupport.requireIsolated(RS.client.legacyControllers.ProximityPromptController)
+            local okP,ppc=pcall(require,RS.client.legacyControllers.ProximityPromptController)
+            if not okP or not ppc then ppc=mobileSupport.requireIsolated(RS.client.legacyControllers.ProximityPromptController) end
             if type(ppc)=="table" and type(ppc._states)=="table" then
                 for k,v in pairs(ppc._states) do if v==false then pcall(function() ppc:SetEnabled(k,true) end) end end
             end
@@ -16339,54 +16557,50 @@ local function spawnFreeBoat(forceSpawn,preferMoosewood)
             if opened or (swGui and swGui.Visible) then break end
             if not clickShipDialogOption() and pr and pr.Parent then
                 pcall(function() pr.Enabled=true end)
-                -- Aim camera directly at Shipwright so Roblox renders the ProximityPrompt and accepts InputHoldBegin 100% of the time!
-                if swPart and workspace.CurrentCamera then
-                    local lk=Vector3.new(swPart.CFrame.LookVector.X,0,swPart.CFrame.LookVector.Z)
-                    lk=lk.Magnitude>0.05 and lk.Unit or Vector3.new(1,0,0)
-                    workspace.CurrentCamera.CFrame=CFrame.lookAt(swPart.Position+lk*6.5+Vector3.new(0,2.2,0),swPart.Position)
-                    task.wait(0.18)
+                if type(fireproximityprompt)=="function" then
+                    pcall(fireproximityprompt,pr)
+                    task.wait(0.25)
                 end
-                pcall(function() pr:InputHoldBegin() end)
-                task.wait(0.14)
-                pcall(function() pr:InputHoldEnd() end)
-                local dlOpt=os.clock()+2.2
+                if not opened and not (swGui and swGui.Visible) and not clickShipDialogOption() then
+                    if swPart and workspace.CurrentCamera then
+                        local lk=Vector3.new(swPart.CFrame.LookVector.X,0,swPart.CFrame.LookVector.Z)
+                        lk=lk.Magnitude>0.05 and lk.Unit or Vector3.new(1,0,0)
+                        workspace.CurrentCamera.CFrame=CFrame.lookAt(swPart.Position+lk*6.5+Vector3.new(0,2.2,0),swPart.Position)
+                        task.wait(0.18)
+                    end
+                    pcall(function() pr:InputHoldBegin() end)
+                    task.wait(0.14)
+                    pcall(function() pr:InputHoldEnd() end)
+                end
+                local dlOpt=os.clock()+2.4
                 while alive() and os.clock()<dlOpt and not opened and not (swGui and swGui.Visible) do
                     if clickShipDialogOption() then break end
                     task.wait(0.12)
                 end
-                if not opened and not (swGui and swGui.Visible) and not (player.PlayerGui:FindFirstChild("options")) and fireproximityprompt then
-                    pcall(fireproximityprompt,pr)
-                    task.wait(0.35)
-                    clickShipDialogOption()
-                end
             end
-            local dlOpen=os.clock()+2.5
+            local dlOpen=os.clock()+2.2
             while alive() and os.clock()<dlOpen and not opened and not (swGui and swGui.Visible) do
-                task.wait(0.1)
+                clickShipDialogOption()
+                task.wait(0.12)
             end
         end
         if prevCamCF and workspace.CurrentCamera then pcall(function() workspace.CurrentCamera.CFrame=prevCamCF end) end
         if openConn then pcall(function() openConn:Disconnect() end) end
-        return opened or (swGui and swGui.Visible==true)
+        local isOk=opened or (swGui and swGui.Visible==true)
+        if not isOk then closeShipwrightUI() end
+        return isOk
     end
     local swOpened=ensureShipwrightOpen(nearestModel)
     if not swOpened then
+        closeShipwrightUI()
         return false,"could not open Moosewood Shipwright menu (prevented Robux prompt)"
     end
     local inventory=boatInventory()
-    if not inventory then return false,"boat inventory unavailable" end
-    local chosen="Titan"
-    if not inventory:FindFirstChild("Titan") then return false,"Titan barrel is not owned; Moosewood routes require Titan" end
+    if not inventory then closeShipwrightUI() return false,"boat inventory unavailable" end
+    local chosen=pickOwnedBoatName(inventory)
+    if not chosen then closeShipwrightUI() return false,"no owned boat found in your inventory" end
     local response,detail=boatSpawnRF:InvokeServer(chosen)
-    -- Always close the Shipwright UI cleanly right after spawn
-    pcall(function()
-        local swGui=player.PlayerGui:FindFirstChild("hud") and player.PlayerGui.hud:FindFirstChild("safezone") and player.PlayerGui.hud.safezone:FindFirstChild("shipwright")
-        if swGui then swGui.Visible=false end
-        local bpGui=player.PlayerGui:FindFirstChild("backpack")
-        if bpGui then bpGui.Enabled=true end
-        local closeRE=net:FindFirstChild("RE/Boats/Close")
-        if closeRE and closeRE:IsA("RemoteEvent") then closeRE:FireServer() end
-    end)
+    closeShipwrightUI()
     if response==false then return false,"spawn rejected: "..tostring(detail) end
     local started=os.clock()
     repeat task.wait(0.1) boat=ownBoat() until (boat and boat.Instance.Name==chosen) or not alive() or os.clock()-started>10
@@ -16457,7 +16671,6 @@ local function teleportBoatToZone(zone)
     local seat=boat and boat.VehicleSeat
     local base=boat and boat.Base
     if not (boat and h and base and seat and h.SeatPart==seat and seat.Occupant==h) then return false,"boat seat detached" end
-    if boat.Instance.Name~="Titan" then return false,"Titan barrel is required for water routes" end
     if base.Anchored then return false,"boat base is anchored; restore normal boat physics before moving" end
     local r=rod()
     if r and r:FindFirstChild("bobber") then return false,"finish the current cast before moving the boat" end
@@ -16760,7 +16973,7 @@ local function startBoatEvent(zone)
     -- If already seated in owned boat, TP directly onto the event; otherwise spawn FREE at Moosewood Shipwright dock!
     local boat=ownBoat()
     local h=player.Character and player.Character:FindFirstChildOfClass("Humanoid")
-    if not (boat and boat.Instance.Name=="Titan" and h and boat.VehicleSeat and h.SeatPart==boat.VehicleSeat) then
+    if not (boat and h and boat.VehicleSeat and h.SeatPart==boat.VehicleSeat) then
         local spawned,why=withPurchase(function() return spawnFreeBoat(true,true) end)
         if not spawned then return false,why end
         local boarded,reason=boardBoat()
@@ -17005,7 +17218,7 @@ getgenv().SNHubMasteryRoute=function(zone)
     -- If already seated in our own boat right on the target water zone, re-center cleanly without re-spawning
     local curBoat=ownBoat()
     local curHum=player.Character and player.Character:FindFirstChildOfClass("Humanoid")
-    if curBoat and curBoat.Instance.Name=="Titan" and curHum and curBoat.VehicleSeat and curHum.SeatPart==curBoat.VehicleSeat then
+    if curBoat and curHum and curBoat.VehicleSeat and curHum.SeatPart==curBoat.VehicleSeat then
         local bPos=curBoat.Instance:GetPivot().Position
         local distXZ=((bPos-targetVec)*Vector3.new(1,0,1)).Magnitude
         local radius=math.max(35,math.min(zSize.X,zSize.Z)*0.4)
@@ -17046,7 +17259,7 @@ getgenv().SNHubKeepMasteryBoat=function(targetSpec)
     end
 end
 getgenv().SNHubRodQuestPlan=rodQuestPlan
-getgenv().SNHubSelectBoat=function() selectedEventBoat="Titan" boatDropdown:Set("Titan",true) end
+getgenv().SNHubSelectBoat=function(name) local v=tostring(name or "Auto") selectedEventBoat=v boatDropdown:Set(v,true) end
 -- Survival reuses the same owned-boat inventory and seat checks as Events.
 getgenv().SNHubGuardBoat={
     Lift=function(origin,targetY,keepGoing)
@@ -17395,13 +17608,27 @@ local moduleOk,moduleErr=pcall(function()
         return nil
     end
 
-    local function applyHaloRecolor(rootInst)
+    local function queryHaloTargets(rootInst,selector)
+        local out={}
+        if not rootInst then return out end
+        local sel=selector or ".HaloColorablePart"
+        local okQ,res=pcall(function() return rootInst:QueryDescendants(sel) end)
+        if okQ and type(res)=="table" then return res end
+        local tagName=tostring(sel):gsub("^%.","")
+        for _,d in ipairs(rootInst:GetDescendants()) do
+            local okT,has=pcall(function() return d:HasTag(tagName) end)
+            if okT and has then table.insert(out,d) end
+        end
+        return out
+    end
+
+    local function applyHaloRecolor(rootInst,selector)
         if not (rootInst and SettingsCtrl) then return end
         pcall(function()
             local hc=SettingsCtrl:GetSettingValue("haloColor")
             if type(hc)~="table" then return end
             local col=Color3.fromRGB(hc.r or 255,hc.g or 255,hc.b or 255)
-            for _,d in ipairs(rootInst:QueryDescendants(".HaloColorablePart")) do
+            for _,d in ipairs(queryHaloTargets(rootInst,selector or ".HaloColorablePart")) do
                 if d:IsA("BasePart") or d:IsA("Light") or d:IsA("SurfaceAppearance") then
                     pcall(function() d.Color=col end)
                 elseif d:IsA("ParticleEmitter") or d:IsA("Beam") or d:IsA("Trail") then
@@ -17478,12 +17705,14 @@ local moduleOk,moduleErr=pcall(function()
 
         -- Prepare cloned 3D Skin model preserving ALL Details, MeshParts, SurfaceAppearances, Highlights, Motor6Ds, Welds & VFX!
         skinModel.Name="SN_VisualSkinModel"
+        local allSkinParts={}
         for _,d in ipairs(skinModel:GetDescendants()) do
             if d:IsA("BasePart") then
                 d.CanCollide=false
                 d.Massless=true
-                d.Anchored=false
+                d.Anchored=true
                 pcall(function() d.LocalTransparencyModifier=0 end)
+                table.insert(allSkinParts,d)
             elseif d:IsA("Script") or d:IsA("LocalScript") then
                 d:Destroy()
             elseif d:IsA("Sound") then
@@ -17492,18 +17721,16 @@ local moduleOk,moduleErr=pcall(function()
                 d:AddTag("FishingSound")
             elseif d:IsA("ParticleEmitter") then
                 pcall(function() d:AddTag("IgnorePerformance") end)
-                if d.Rate>0 then d.Enabled=true end
-            elseif d:IsA("Beam") or d:IsA("Trail") or d:IsA("Light") then
-                pcall(function() d:AddTag("IgnorePerformance") end)
-                d.Enabled=true
-            elseif d:IsA("Highlight") then
+                local emitCount=tonumber(d:GetAttribute("EmitCount")) or 0
+                if d.Enabled==false and emitCount<=0 and d.Rate>0 then d.Enabled=true end
+            elseif d:IsA("Beam") or d:IsA("Trail") or d:IsA("Light") or d:IsA("Highlight") then
                 pcall(function() d:AddTag("IgnorePerformance") end)
                 d.Enabled=true
             end
         end
         applyHaloRecolor(skinModel)
 
-        -- Place every part at its exact authored relative CFrame from targetHandle*rootOffset!
+        -- Place every part while Anchored=true so active WeldConstraints NEVER shift or skew detail meshes!
         skinHandle.CFrame=desiredSkinHandleFrame
         for part,relCF in pairs(relFrames) do
             if part~=skinHandle and part.Parent then
@@ -17533,6 +17760,9 @@ local moduleOk,moduleErr=pcall(function()
                     m6d:Destroy()
                 end
             end
+        end
+        for _,p in ipairs(allSkinParts) do
+            if p.Parent then p.Anchored=false end
         end
 
         -- Guarantee every part in Details is connected to the rig without breaking existing Motor6Ds/Welds
@@ -17704,13 +17934,35 @@ local moduleOk,moduleErr=pcall(function()
             vfxFolder.Parent=targetModel
         end
         skinContainer:Destroy()
-        -- Kickstart aura ParticleEmitters so they are immediately visible
+        if EmitMod and type(EmitMod.emit)=="function" then
+            pcall(function() EmitMod.emit(skinModel) end)
+        end
         for _,d in ipairs(skinModel:GetDescendants()) do
-            if d:IsA("ParticleEmitter") and d.Enabled then
+            if d:IsA("ParticleEmitter") and d.Enabled and d.Rate>0 then
                 pcall(function() d:Emit(math.min(4,math.max(1,math.floor(d.Rate/4)))) end)
             end
         end
         return true
+    end
+
+    local function resolveCharacterLimb(char,limbName)
+        if not (char and limbName) then return nil end
+        local direct=char:FindFirstChild(limbName)
+        if direct and direct:IsA("BasePart") then return direct end
+        local map={
+            ["Torso"]={"UpperTorso","LowerTorso","HumanoidRootPart"},
+            ["Left Arm"]={"LeftLowerArm","LeftUpperArm","LeftHand"},
+            ["Right Arm"]={"RightLowerArm","RightUpperArm","RightHand"},
+            ["Left Leg"]={"LeftLowerLeg","LeftUpperLeg","LeftFoot"},
+            ["Right Leg"]={"RightLowerLeg","RightUpperLeg","RightFoot"},
+            ["Head"]={"Head"},
+            ["HumanoidRootPart"]={"HumanoidRootPart","UpperTorso","Torso"},
+        }
+        for _,alt in ipairs(map[limbName] or {}) do
+            local p=char:FindFirstChild(alt)
+            if p and p:IsA("BasePart") then return p end
+        end
+        return char:FindFirstChild("HumanoidRootPart")
     end
 
     local function applySkinWeldAccessories(skinName,isEquipped)
@@ -17731,38 +17983,84 @@ local moduleOk,moduleErr=pcall(function()
                 shouldShow=(val.ActiveUnequipped==true) or (val.HideEquipped==true)
             end
             if shouldShow and val.ModelName and val.WeldToLimb then
-                local limb=char:FindFirstChild(val.WeldToLimb)
+                local limb=resolveCharacterLimb(char,val.WeldToLimb)
                 if limb and limb:IsA("BasePart") then
                     local okA,acc=pcall(function() return AssetsMod.getCloneAsync("weldAccessory",val.ModelName) end)
                     if okA and acc then
-                        for _,d in ipairs(acc:GetDescendants()) do
-                            if d:IsA("BasePart") then d.CanCollide=false d.Massless=true d.Anchored=false
-                            elseif d:IsA("ParticleEmitter") then pcall(function() d:AddTag("IgnorePerformance") end) if d.Rate>0 then d.Enabled=true end
-                            elseif d:IsA("Beam") or d:IsA("Trail") or d:IsA("Light") or d:IsA("Highlight") then pcall(function() d:AddTag("IgnorePerformance") end) if not d:IsA("Highlight") then d.Enabled=true end end
+                        local accParts={}
+                        local rootPart=acc:IsA("Model") and (acc.PrimaryPart or acc:FindFirstChildWhichIsA("BasePart")) or (acc:IsA("BasePart") and acc)
+                        local relMap={}
+                        if rootPart then
+                            for _,d in ipairs(acc:GetDescendants()) do
+                                if d:IsA("BasePart") then relMap[d]=rootPart.CFrame:ToObjectSpace(d.CFrame) end
+                            end
                         end
-                        acc:PivotTo(limb.CFrame)
-                        local weld=acc.PrimaryPart and acc.PrimaryPart:FindFirstChild("weld")
-                        if weld and weld:IsA("JointInstance") then
+                        for _,d in ipairs(acc:GetDescendants()) do
+                            if d:IsA("BasePart") then
+                                d.CanCollide=false d.Massless=true d.Anchored=true
+                                pcall(function() d.LocalTransparencyModifier=0 end)
+                                table.insert(accParts,d)
+                            elseif d:IsA("Script") or d:IsA("LocalScript") then
+                                d:Destroy()
+                            elseif d:IsA("ParticleEmitter") then
+                                pcall(function() d:AddTag("IgnorePerformance") end)
+                                local ec=tonumber(d:GetAttribute("EmitCount")) or 0
+                                if d.Enabled==false and ec<=0 and d.Rate>0 then d.Enabled=true end
+                            elseif d:IsA("Beam") or d:IsA("Trail") or d:IsA("Light") or d:IsA("Highlight") then
+                                pcall(function() d:AddTag("IgnorePerformance") end)
+                                d.Enabled=true
+                            end
+                        end
+                        local weld=rootPart and rootPart:FindFirstChild("weld")
+                        if not (weld and weld:IsA("JointInstance")) then
+                            for _,d in ipairs(acc:GetDescendants()) do
+                                if d:IsA("JointInstance") and (d.Name=="weld" or d.Part0==nil) then weld=d break end
+                            end
+                        end
+                        if weld and weld:IsA("JointInstance") and rootPart then
+                            local targetRootCF=limb.CFrame*weld.C0*weld.C1:Inverse()
+                            rootPart.CFrame=targetRootCF
+                            for part,relCF in pairs(relMap) do
+                                if part~=rootPart and part.Parent then part.CFrame=targetRootCF*relCF end
+                            end
                             weld.Part0=limb
+                            if not weld.Part1 then weld.Part1=rootPart end
                         else
-                            for _,p in ipairs(acc:GetDescendants()) do
-                                if p:IsA("BasePart") then
+                            if acc:IsA("Model") then acc:PivotTo(limb.CFrame) elseif acc:IsA("BasePart") then acc.CFrame=limb.CFrame end
+                            for _,p in ipairs(accParts) do
+                                local wc=mobileSupport.instanceNew("WeldConstraint")
+                                wc.Part0=limb wc.Part1=p wc.Parent=p
+                            end
+                        end
+                        -- Ensure any unlinked detail parts inside accessory stay welded to rootPart
+                        if rootPart then
+                            local linked={[rootPart]=true}
+                            local jLinks={}
+                            for _,j in ipairs(acc:GetDescendants()) do
+                                if (j:IsA("JointInstance") or j:IsA("WeldConstraint")) and j.Part0 and j.Part1 then
+                                    table.insert(jLinks,{j.Part0,j.Part1})
+                                end
+                            end
+                            local chg=true
+                            while chg do
+                                chg=false
+                                for _,lk in ipairs(jLinks) do
+                                    if linked[lk[1]] and not linked[lk[2]] then linked[lk[2]]=true chg=true
+                                    elseif linked[lk[2]] and not linked[lk[1]] then linked[lk[1]]=true chg=true end
+                                end
+                            end
+                            for _,p in ipairs(accParts) do
+                                if not linked[p] then
                                     local wc=mobileSupport.instanceNew("WeldConstraint")
-                                    wc.Part0=limb wc.Part1=p wc.Parent=p
+                                    wc.Part0=rootPart wc.Part1=p wc.Parent=p
                                 end
                             end
                         end
-                        if val.HaloColorSelector and SettingsCtrl then
-                            pcall(function()
-                                local hc=SettingsCtrl:GetSettingValue("haloColor")
-                                local col=Color3.fromRGB(hc.r,hc.g,hc.b)
-                                for _,d in ipairs(acc:QueryDescendants(val.HaloColorSelector)) do
-                                    if d:IsA("BasePart") or d:IsA("Light") then d.Color=col
-                                    elseif d:IsA("ParticleEmitter") or d:IsA("Beam") or d:IsA("Trail") then d.Color=ColorSequence.new(col) end
-                                end
-                            end)
-                        end
+                        for _,p in ipairs(accParts) do if p.Parent then p.Anchored=false end end
+                        applyHaloRecolor(acc,".HaloColorablePart")
+                        if val.HaloColorSelector then applyHaloRecolor(acc,val.HaloColorSelector) end
                         acc.Parent=char
+                        if EmitMod and type(EmitMod.emit)=="function" then pcall(function() EmitMod.emit(acc) end) end
                         table.insert(S.visualCleanups.rodAcc,acc)
                     end
                 end
@@ -17943,25 +18241,42 @@ local moduleOk,moduleErr=pcall(function()
     end
 
     local function installReelSkinHook()
-        if not reelController or S.origStartReel then return end
-        S.origStartReel=reelController.StartReel
-        reelController.StartReel=function(self,...)
-            if S.active and type(self)=="table" and self.rod then
-                local chosen=S.savedRodSkins[self.rod]
-                if chosen and chosen~="" and chosen~="Default" then
-                    self.skin=chosen
-                    local meta=skinMeta[chosen]
-                    local rg=type(meta)=="table" and ((meta.RodPatches and meta.RodPatches.ReelGuiName) or meta.CustomReel)
-                    if not rg and type(meta)=="table" and meta.TargetRod and library and library.rods and library.rods[meta.TargetRod] then
-                        rg=library.rods[meta.TargetRod].ReelGuiName
+        if reelController and not S.origStartReel then
+            S.origStartReel=reelController.StartReel
+            reelController.StartReel=function(self,...)
+                if S.active and type(self)=="table" and self.rod then
+                    local chosen=S.savedRodSkins[self.rod]
+                    if chosen and chosen~="" and chosen~="Default" then
+                        self.skin=chosen
+                        local meta=skinMeta[chosen]
+                        local rg=type(meta)=="table" and ((meta.RodPatches and meta.RodPatches.ReelGuiName) or meta.CustomReel)
+                        if not rg and type(meta)=="table" and meta.TargetRod and library and library.rods and library.rods[meta.TargetRod] then
+                            rg=library.rods[meta.TargetRod].ReelGuiName
+                        end
+                        if not rg and library and library.rods and library.rods[self.rod] then
+                            rg=library.rods[self.rod].ReelGuiName
+                        end
+                        if rg and rg~="" then self.reel_name=rg end
                     end
-                    if not rg and library and library.rods and library.rods[self.rod] then
-                        rg=library.rods[self.rod].ReelGuiName
+                end
+                return S.origStartReel(self,...)
+            end
+        end
+        if not S.origStartShake then
+            local okS,shakeCtrl=pcall(require,RS.client.legacyControllers.LureShakeController)
+            if okS and type(shakeCtrl)=="table" and type(shakeCtrl.StartMinigame)=="function" then
+                S.origStartShake=shakeCtrl.StartMinigame
+                shakeCtrl.StartMinigame=function(self,data,...)
+                    if S.active and type(data)=="table" then
+                        local rn=currentActiveRodName()
+                        local chosen=rn and S.savedRodSkins[rn]
+                        local meta=chosen and skinMeta[chosen]
+                        local sb=type(meta)=="table" and meta.RodPatches and meta.RodPatches.ShakeButtonName
+                        if sb and sb~="" then data.ButtonName=sb end
                     end
-                    if rg and rg~="" then self.reel_name=rg end
+                    return S.origStartShake(self,data,...)
                 end
             end
-            return S.origStartReel(self,...)
         end
     end
 
@@ -18128,33 +18443,38 @@ local moduleOk,moduleErr=pcall(function()
             local spawnedCustom=false
             local spawnedCount=0
             if vfxF then
-                local seenCast={}
-                for _,item in ipairs(vfxF:GetDescendants()) do
-                    if spawnedCount<2 and item.Name~="Bobber" and item.Name~="Controller" and (item.Name:lower():find("cast",1,true) or item.Name=="VFX" or item.Name=="Aura") and (item:IsA("Model") or item:IsA("BasePart")) then
-                        local skip=false
-                        for anc in pairs(seenCast) do if item:IsDescendantOf(anc) then skip=true break end end
-                        if not skip then
-                            seenCast[item]=true
-                            spawnedCustom=true
-                            spawnedCount=spawnedCount+1
-                            local castClone=item:Clone()
-                            for _,d in ipairs(castClone:GetDescendants()) do
-                                if d:IsA("BasePart") then d.CanCollide=false d.Anchored=true
-                                elseif d:IsA("ParticleEmitter") then pcall(function() d:AddTag("IgnorePerformance") end) d.Enabled=false
-                                elseif d:IsA("Beam") or d:IsA("Trail") or d:IsA("Light") then pcall(function() d:AddTag("IgnorePerformance") end) d.Enabled=true end
-                            end
-                            if castClone:IsA("BasePart") then
-                                castClone.CanCollide=false castClone.Anchored=true castClone.CFrame=spawnCF
-                            else
-                                castClone:PivotTo(spawnCF)
-                            end
-                            castClone.Parent=workspace
-                            for _,pe in ipairs(castClone:GetDescendants()) do
-                                if pe:IsA("ParticleEmitter") then pcall(function() pe:Emit(16) end) end
-                            end
-                            game:GetService("Debris"):AddItem(castClone,2.75)
+                local bobberVfx=vfxF:FindFirstChild("Bobber")
+                if bobberVfx and (bobberVfx:IsA("Model") or bobberVfx:IsA("BasePart")) then
+                    spawnedCustom=true
+                    local castClone=bobberVfx:Clone()
+                    castClone.Name="SN_SkinCastVFX"
+                    for _,d in ipairs(castClone:GetDescendants()) do
+                        if d:IsA("Script") or d:IsA("LocalScript") or d:IsA("ModuleScript") then
+                            d:Destroy()
+                        elseif d:IsA("BasePart") then
+                            d.CanCollide=false d.Anchored=true
+                        elseif d:IsA("ParticleEmitter") or d:IsA("Beam") or d:IsA("Trail") or d:IsA("Light") or d:IsA("Highlight") then
+                            pcall(function() d:AddTag("IgnorePerformance") end)
                         end
                     end
+                    applyHaloRecolor(castClone,".HaloColorablePart")
+                    if castClone:IsA("BasePart") then
+                        castClone.CanCollide=false castClone.Anchored=true castClone.CFrame=spawnCF
+                    else
+                        castClone:PivotTo(spawnCF)
+                    end
+                    castClone.Parent=workspace
+                    pcall(function() castClone:AddTag("ImmediateEmit") end)
+                    if EmitMod and type(EmitMod.emit)=="function" then
+                        pcall(function() EmitMod.emit(castClone) end)
+                    end
+                    for _,pe in ipairs(castClone:GetDescendants()) do
+                        if pe:IsA("ParticleEmitter") then
+                            local ec=tonumber(pe:GetAttribute("EmitCount")) or 0
+                            if ec<=0 then pcall(function() pe:Emit(14) end) end
+                        end
+                    end
+                    game:GetService("Debris"):AddItem(castClone,4.5)
                 end
             end
             if not spawnedCustom then
@@ -18463,7 +18783,7 @@ local moduleOk,moduleErr=pcall(function()
             pcall(function()
                 local hc=SettingsCtrl:GetSettingValue("haloColor")
                 local col=Color3.fromRGB(hc.r,hc.g,hc.b)
-                for _,d in ipairs(model:QueryDescendants(".HaloColorablePart")) do
+                for _,d in ipairs(queryHaloTargets(model,".HaloColorablePart")) do
                     if d:IsA("BasePart") or d:IsA("Light") then d.Color=col
                     elseif d:IsA("ParticleEmitter") or d:IsA("Beam") then d.Color=ColorSequence.new(col) end
                 end
