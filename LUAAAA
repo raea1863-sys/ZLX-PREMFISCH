@@ -6027,7 +6027,7 @@ local function ensurePurchaseItemLoaded(name,data)
         from="Glacial Grotto"
     end
     if not position then
-        local destinations={["Basic Diving Gear"]="Moosewood",["Winter Cloak"]="Glacial Grotto",["Scoria Armor"]="Scoria Reach",["Bait Crate"]="Moosewood",["Quality Bait Crate"]="Terrapin Island",["Crab Cage"]="Moosewood",["Reinforced Crab Cage"]="Desolate Deep",["Aurora Totem"]="Vertigo",["Sundial Totem"]="Sunstone Island"}
+        local destinations={["Basic Diving Gear"]="Moosewood",["Winter Cloak"]="Glacial Grotto",["Scoria Armor"]="Scoria Reach",["Gas Mask"]="Lost Jungle",["Bait Crate"]="Moosewood",["Quality Bait Crate"]="Terrapin Island",["Crab Cage"]="Moosewood",["Reinforced Crab Cage"]="Desolate Deep",["Aurora Totem"]="Vertigo",["Sundial Totem"]="Sunstone Island"}
         local location=destinations[name] or from
         local travel=getgenv().SNHubTravelForPurchase or getgenv().SNHubTeleportPlace
         if location and location~="None" and type(travel)=="function" then
@@ -8294,13 +8294,32 @@ local questStatus=questTab:CreateParagraph({Title="Auto Quest Rod",Content="Sele
 local function permanentQuest(data)
     return data and not data.ExpiresAt and data.QuestType~="Event" and data.QuestType~="Mastery"
 end
+local ROD_QUEST_CHAIN_OVERRIDES={
+    ["Marrow Rod"]={"Drylands1_MagCore","Drylands2_GatherIngredients","Drylands2_CraftRod","Drylands2_ReportBack","Recipe/Marrow Rod"},
+    ["Pinion's Aria"]={"Aria_MusicalFish1","Aria_MusicalFish2","Aria_ReachIsland","Aria_CatchDove","Aria_Tutorial","Aria_FinalChallenge"},
+}
 local function rodQuestPlan(name)
     if not (questCatalog and questShared) then return nil,"quest data unavailable" end
     local candidates={}
+    local overrideChain=ROD_QUEST_CHAIN_OVERRIDES[name]
+    if type(overrideChain)=="table" then
+        local validChain={}
+        for _,qid in ipairs(overrideChain) do
+            if questCatalog[qid] then table.insert(validChain,qid) end
+        end
+        if #validChain>0 then return validChain end
+    end
+    if questCatalog["Recipe/"..tostring(name)] then
+        table.insert(candidates,"Recipe/"..tostring(name))
+    end
     for id,data in pairs(questCatalog) do
         if permanentQuest(data) then
             for _,reward in ipairs(data.Rewards or {}) do
-                if reward[1]=="Rod" and reward[2]==name then table.insert(candidates,id) break end
+                if (reward[1]=="Rod" or reward[1]=="Recipe") and reward[2]==name then
+                    table.insert(candidates,id) break
+                elseif reward[1]=="DisplayOnly" and type(reward[2])=="string" and string.find(reward[2],name,1,true) then
+                    table.insert(candidates,id) break
+                end
             end
         end
     end
@@ -8568,22 +8587,26 @@ questTab:CreateParagraph({Title="Support Info",Content="Reads quest chains from 
 
 (function()
 local glideDataCtrl,glideTTC,glideCtrl
-pcall(function() glideDataCtrl=mobileSupport.requireIsolated(RS.client.legacyControllers.DataController) end)
-pcall(function() glideTTC=mobileSupport.requireIsolated(RS.client.legacyControllers.TimeTrialController) end)
-pcall(function() glideCtrl=mobileSupport.requireIsolated(RS.client.legacyControllers.Items.GliderController) end)
+pcall(function() glideDataCtrl=require(RS.client.legacyControllers.DataController) end)
+pcall(function() glideTTC=require(RS.client.legacyControllers.TimeTrialController) end)
+pcall(function() glideCtrl=require(RS.client.legacyControllers.Items.GliderController) end)
+if not glideDataCtrl then pcall(function() glideDataCtrl=mobileSupport.requireIsolated(RS.client.legacyControllers.DataController) end) end
+if not glideTTC then pcall(function() glideTTC=mobileSupport.requireIsolated(RS.client.legacyControllers.TimeTrialController) end) end
+if not glideCtrl then pcall(function() glideCtrl=mobileSupport.requireIsolated(RS.client.legacyControllers.Items.GliderController) end) end
 local trialReqRF=net:FindFirstChild("RF/TimeTrials/Request")
 local trialEndRE=net:FindFirstChild("RE/TimeTrials/End")
 local bpEquipRE=net:FindFirstChild("RE/Backpack/Equip")
+local glideFullPinionChain=true
 
 local MUSICAL_FISH_NAMES={"Treble Bass","DJ Spinopus","Musical Crab","Pufferflute","Stringed Grouper"}
 local SONGSTRESS_POS=Vector3.new(2069.2,-640.4,2471.7)
 local START_ZONE_POS=Vector3.new(634.7,327.1,-2058.5)
 local END_ZONE_POS=Vector3.new(1491.9,2596.2,-1726.7)
 
-local glideCard=questTab:CreateSection("Auto Gliding Full Quest (Unlock Above the Clouds)",2)
-local glideStatus=glideCard:CreateLabel("Auto Gliding: ready to check status")
-local glideBar=glideCard:CreateProgress({Name="Auto Gliding · Above the Clouds Unlock Progress",Value=0,Max=100})
-local glideInfo=glideCard:CreateParagraph({Title="Auto Gliding Full Quest Flow",Content="1. Check Above the Clouds & Hang Glider unlock status.\n2. If missing Treble Bass / Aria_MusicalFish1: TP to Moosewood Shipwright -> Spawn Boat -> TP to center of Treble Bass zone -> Auto Fish until caught!\n3. Turn in to Mysterious Songstress (Underground Music Venue) for Hang Glider.\n4. Run AboveTheClouds TimeTrial from Castaway Cliffs through Sections 1-6 to EndZone."})
+local glideCard=questTab:CreateSection("Auto Pinion's Aria & Gliding Full Quest",2)
+local glideStatus=glideCard:CreateLabel("Pinion's Aria: ready to check status")
+local glideBar=glideCard:CreateProgress({Name="Pinion's Aria · Full Quest & Glider Progress",Value=0,Max=100})
+local glideInfo=glideCard:CreateParagraph({Title="Full Autonomous Pinion's Aria Flow",Content="1. Accept quest at Mysterious Songstress & farm Treble Bass via Moosewood Boat if missing.\n2. Turn in Treble Bass for Hang Glider.\n3. Smooth, zero-lag AboveTheClouds Gliding TimeTrial (Castaway Cliffs -> Sections 1-6 -> EndZone).\n4. Catch Harmonic Dove (Above the Clouds) -> Get Pinion's Aria -> Finish 42 Crystal Cove catches & Finale!"})
 
 local function getPlayerData()
     return glideDataCtrl and glideDataCtrl.PlayerDataReplicator and glideDataCtrl.PlayerDataReplicator.Data or nil
@@ -8742,11 +8765,10 @@ local function talkToSongstress(shouldContinue,maxSteps)
             end
         end
         pick=pick or opts[1]
-        if pick and type(firesignal)=="function" then
-            pcall(firesignal,pick.btn.MouseButton1Click)
-            pcall(firesignal,pick.btn.Activated)
+        if pick and pick.btn then
+            pcall(activateGuiButton,pick.btn)
         end
-        task.wait(1.0)
+        task.wait(0.85)
     end
     return true
 end
@@ -8877,235 +8899,363 @@ local function farmTrebleBassWithMoosewoodBoat(shouldContinue,report)
 end
 
 local function runAboveCloudsTimeTrial(shouldContinue,report)
+    if not glideTTC then
+        pcall(function() glideTTC=require(RS.client.legacyControllers.TimeTrialController) end)
+    end
     if not glideTTC then return false,"TimeTrialController unavailable" end
-    if autoFishingToggle:Get() then autoFishingToggle:Set(false) task.wait(0.3) end
+    if autoFishingToggle:Get() then autoFishingToggle:Set(false) task.wait(0.25) end
     local c=player.Character
     local root=c and c:FindFirstChild("HumanoidRootPart")
     local h=c and c:FindFirstChildOfClass("Humanoid")
     if not (c and root and h) or h.Health<=0 then return false,"character is not ready" end
     if h.SeatPart then h.Sit=false task.wait(0.25) end
 
-    -- End any stale trial cleanly
-    pcall(function() glideTTC:EndTrial("AboveTheClouds",false) end)
+    -- End any stale trial cleanly on live controller
+    if glideTTC.ActiveTrialName then
+        pcall(function() glideTTC:EndTrial(glideTTC.ActiveTrialName,false) end)
+    end
     if trialEndRE then pcall(function() trialEndRE:FireServer("AboveTheClouds",false,0) end) end
-    task.wait(0.3)
+    task.wait(0.25)
 
-    report("Heading to Castaway Cliffs StartZone & equipping Hang Glider...",58)
+    report("Heading to Castaway Cliffs StartZone & equipping Hang Glider...",56)
     local glider=equipInventoryItemByName("Hang Glider") or equipInventoryItemByName("Elite Glider") or equipInventoryItemByName("Advanced Glider")
     if not glider then return false,"no Hang Glider / Glider found on account" end
 
-    -- Stream Castaway Cliffs StartZone safely
     local atc=workspace:FindFirstChild("TimeTrials") and workspace.TimeTrials:FindFirstChild("AboveTheClouds")
     if not atc then return false,"TimeTrials.AboveTheClouds not found" end
-    root.Anchored=true
-    c:PivotTo(CFrame.new(START_ZONE_POS+Vector3.new(0,14,0)))
-    root.AssemblyLinearVelocity=Vector3.zero
-    pcall(function() player:RequestStreamAroundAsync(START_ZONE_POS,6) end)
-    local startZone=atc:FindFirstChild("StartZone")
-    local dlS=os.clock()+5
-    while not startZone and shouldContinue() and os.clock()<dlS do
-        task.wait(0.2)
-        startZone=atc:FindFirstChild("StartZone")
-    end
-    if not startZone then root.Anchored=false return false,"AboveTheClouds StartZone not loaded yet" end
 
-    -- Keep character airborne with Hang Glider active so TimeTrialController:IsValid() stays TRUE!
-    local glideSpeed=135
-    local function keepAirborneStep(pos,lookAtPos)
-        if glider and glider.Parent~=c and h.Health>0 then pcall(function() h:EquipTool(glider) end) end
-        local cf=lookAtPos and (lookAtPos-pos).Magnitude>1 and CFrame.lookAt(pos,lookAtPos) or CFrame.new(pos)
-        c:PivotTo(cf)
-        root.AssemblyLinearVelocity=Vector3.new(0,0.5,0)
-        root.AssemblyAngularVelocity=Vector3.zero
-        if h:GetState()~=Enum.HumanoidStateType.Freefall then
-            pcall(function() h:ChangeState(Enum.HumanoidStateType.Freefall) end)
+    -- Smooth zero-lag velocity controller (no per-frame PivotTo/ChangeState spam!)
+    local flyAtt=root:FindFirstChild("SN_GlideAtt") or mobileSupport.instanceNew("Attachment")
+    flyAtt.Name="SN_GlideAtt"
+    flyAtt.Parent=root
+    local flyLV=root:FindFirstChild("SN_GlideLV") or mobileSupport.instanceNew("LinearVelocity")
+    flyLV.Name="SN_GlideLV"
+    flyLV.Attachment0=flyAtt
+    flyLV.RelativeTo=Enum.ActuatorRelativeTo.World
+    flyLV.MaxForce=math.huge
+    flyLV.VectorVelocity=Vector3.zero
+    flyLV.Enabled=false
+    flyLV.Parent=root
+    local flyAO=root:FindFirstChild("SN_GlideAO") or mobileSupport.instanceNew("AlignOrientation")
+    flyAO.Name="SN_GlideAO"
+    flyAO.Mode=Enum.OrientationAlignmentMode.OneAttachment
+    flyAO.Attachment0=flyAtt
+    flyAO.MaxTorque=math.huge
+    flyAO.Responsiveness=18
+    flyAO.Enabled=false
+    flyAO.Parent=root
+
+    local function cleanupFlight()
+        pcall(function() flyLV.Enabled=false flyLV:Destroy() end)
+        pcall(function() flyAO.Enabled=false flyAO:Destroy() end)
+        pcall(function() flyAtt:Destroy() end)
+        pcall(function() root.Anchored=false root.AssemblyLinearVelocity=Vector3.zero root.AssemblyAngularVelocity=Vector3.zero end)
+    end
+
+    local okRun,resRun,msgRun=pcall(function()
+        root.Anchored=true
+        c:PivotTo(CFrame.new(START_ZONE_POS+Vector3.new(0,18,0)))
+        root.AssemblyLinearVelocity=Vector3.zero
+        pcall(function() player:RequestStreamAroundAsync(START_ZONE_POS,6) end)
+        local startZone=atc:FindFirstChild("StartZone")
+        local dlS=os.clock()+5
+        while not startZone and shouldContinue() and os.clock()<dlS do
+            task.wait(0.2)
+            startZone=atc:FindFirstChild("StartZone")
         end
-    end
-    local function glideToPoint(destPos,speedOverride)
-        local spd=speedOverride or glideSpeed
-        local cur=root.Position
-        local totalDist=(destPos-cur).Magnitude
-        local duration=math.clamp(totalDist/math.max(spd,40),0.25,18)
-        local tStart=os.clock()
-        while shouldContinue() do
-            local alpha=math.clamp((os.clock()-tStart)/duration,0,1)
-            local pos=cur:Lerp(destPos,alpha)
-            keepAirborneStep(pos,destPos)
-            if alpha>=1 then break end
-            RunService.Heartbeat:Wait()
-        end
-    end
+        if not startZone then return false,"AboveTheClouds StartZone not loaded yet" end
 
-    root.Anchored=false
-    keepAirborneStep(startZone.Position+Vector3.new(0,12,0),END_ZONE_POS)
-    pcall(function() glider:Activate() end)
-    task.wait(0.25)
-
-    -- Start the AboveTheClouds TimeTrial!
-    if not glideTTC.ActiveTrialName then
-        pcall(function() glideTTC:StartTrial("AboveTheClouds") end)
-    end
-    local dlLoad=os.clock()+6
-    while shouldContinue() and not glideTTC.ActiveTrialStreamed and os.clock()<dlLoad do
-        keepAirborneStep(startZone.Position+Vector3.new(0,12,0),END_ZONE_POS)
-        RunService.Heartbeat:Wait()
-    end
-    if not glideTTC.ActiveTrialStreamed then
-        return false,"Server rejected Gliding Challenge start — ensure Hang Glider is unlocked from Mysterious Songstress"
-    end
-
-    -- Glide sequentially through Sections 1 -> 2 -> 3 -> 4 -> 5 -> 6!
-    for sec=1,6 do
-        if not shouldContinue() then
-            pcall(function() glideTTC:EndTrial("AboveTheClouds",false) end)
-            return false,"Auto Gliding stopped"
-        end
-        report(string.format("Auto Gliding: melewati Section %d/6 (Timer %.1fs)...",sec,tonumber(glideTTC.ActiveTrialTimer) or 0),60+sec*5)
-        local targetTrigger
-        local loaded=atc:FindFirstChild("LoadedSections")
-        local secModel=loaded and loaded:FindFirstChild(tostring(sec))
-        if secModel then
-            for _,d in ipairs(secModel:GetDescendants()) do
-                if d:IsA("BasePart") and (CollectionService:HasTag(d,"TimeTrial/LoadNextSection") or d:GetAttribute("SectionName")~=nil) then
-                    targetTrigger=d break
-                end
+        local function startHoverAt(pos,lookTarget)
+            c:PivotTo(CFrame.lookAt(pos,lookTarget or END_ZONE_POS))
+            root.AssemblyLinearVelocity=Vector3.zero
+            root.Anchored=false
+            flyAO.CFrame=CFrame.lookAt(pos,lookTarget or END_ZONE_POS)
+            flyAO.Enabled=true
+            flyLV.VectorVelocity=Vector3.new(0,0.4,0)
+            flyLV.Enabled=true
+            if h:GetState()~=Enum.HumanoidStateType.Freefall then
+                pcall(function() h:ChangeState(Enum.HumanoidStateType.Freefall) end)
             end
-            -- Collect intermediate ring/boost waypoints along this section first so flight path looks smooth!
-            local waypoints={}
-            for _,d in ipairs(secModel:GetDescendants()) do
-                if d:IsA("BasePart") and d~=targetTrigger then
-                    local ln=string.lower(d.Name)
-                    if ln:find("ring",1,true) or ln:find("hoop",1,true) or ln:find("boost",1,true) then
-                        table.insert(waypoints,d.Position)
+            if glider and glider.Parent~=c then pcall(function() h:EquipTool(glider) end) end
+        end
+
+        local function smoothGlideTo(destPos,speed)
+            local spd=math.clamp(tonumber(speed) or 150,70,210)
+            local startTime=os.clock()
+            local maxTime=math.clamp(((destPos-root.Position).Magnitude/spd)+3.5,1.2,18)
+            while shouldContinue() and os.clock()-startTime<maxTime do
+                local diff=destPos-root.Position
+                local dist=diff.Magnitude
+                if dist<=8 then
+                    flyLV.VectorVelocity=Vector3.new(0,0.4,0)
+                    break
+                end
+                local dir=diff.Unit
+                local curSpd=dist<24 and math.max(55,dist*3.2) or spd
+                flyLV.VectorVelocity=dir*curSpd
+                flyAO.CFrame=CFrame.lookAt(root.Position,destPos)
+                if glider and glider.Parent~=c and h.Health>0 then pcall(function() h:EquipTool(glider) end) end
+                task.wait(0.03)
+            end
+        end
+
+        startHoverAt(startZone.Position+Vector3.new(0,18,0),END_ZONE_POS)
+        pcall(function() glider:Activate() end)
+        task.wait(0.2)
+
+        if not glideTTC.ActiveTrialName then
+            task.spawn(function() pcall(function() glideTTC:StartTrial("AboveTheClouds") end) end)
+        end
+        local dlLoad=os.clock()+7
+        while shouldContinue() and not glideTTC.ActiveTrialStreamed and os.clock()<dlLoad do
+            flyLV.VectorVelocity=Vector3.new(0,0.4,0)
+            task.wait(0.08)
+        end
+        if not glideTTC.ActiveTrialStreamed then
+            return false,"Server rejected Gliding Challenge start — ensure Hang Glider is unlocked from Mysterious Songstress"
+        end
+
+        -- Glide smoothly through Sections 1 -> 6 using physics velocity (zero lag!)
+        for sec=1,6 do
+            if not shouldContinue() then
+                pcall(function() glideTTC:EndTrial("AboveTheClouds",false) end)
+                return false,"Auto Gliding stopped"
+            end
+            report(string.format("Smooth Gliding: Section %d/6 (Timer %.1fs)...",sec,tonumber(glideTTC.ActiveTrialTimer) or 0),60+sec*5)
+            local loaded=atc:FindFirstChild("LoadedSections")
+            local secModel=loaded and loaded:FindFirstChild(tostring(sec))
+            local targetTrigger=nil
+            if secModel then
+                for _,d in ipairs(secModel:GetDescendants()) do
+                    if d:IsA("BasePart") and (CollectionService:HasTag(d,"TimeTrial/LoadNextSection") or d:GetAttribute("SectionName")~=nil) then
+                        targetTrigger=d break
                     end
                 end
+                local waypoints={}
+                for _,d in ipairs(secModel:GetDescendants()) do
+                    if d:IsA("BasePart") and d~=targetTrigger then
+                        local ln=string.lower(d.Name)
+                        if ln:find("ring",1,true) or ln:find("hoop",1,true) or ln:find("boost",1,true) then
+                            table.insert(waypoints,d.Position+Vector3.new(0,6,0))
+                        end
+                    end
+                end
+                table.sort(waypoints,function(a,b) return (a-root.Position).Magnitude<(b-root.Position).Magnitude end)
+                for idx=1,math.min(2,#waypoints) do
+                    if not shouldContinue() then break end
+                    smoothGlideTo(waypoints[idx],175)
+                end
             end
-            table.sort(waypoints,function(a,b) return (a-root.Position).Magnitude < (b-root.Position).Magnitude end)
-            for idx=1,math.min(3,#waypoints) do
-                if not shouldContinue() then break end
-                glideToPoint(waypoints[idx],160)
+            if targetTrigger then
+                pcall(function() player:RequestStreamAroundAsync(targetTrigger.Position,5) end)
+                smoothGlideTo(targetTrigger.Position+Vector3.new(0,6,0),165)
+                local nextName=tostring(targetTrigger:GetAttribute("SectionName") or (sec+1))
+                if not glideTTC:IsSectionLoaded(nextName) then
+                    pcall(function() glideTTC:LoadSection(nextName) end)
+                end
+            elseif sec<6 then
+                local nextName=tostring(sec+1)
+                if not glideTTC:IsSectionLoaded(nextName) then
+                    pcall(function() glideTTC:LoadSection(nextName) end)
+                end
             end
+            task.wait(0.12)
         end
-        if targetTrigger then
-            pcall(function() player:RequestStreamAroundAsync(targetTrigger.Position,5) end)
-            glideToPoint(targetTrigger.Position,145)
+
+        if not glideTTC:IsSectionLoaded("6") then
+            pcall(function() glideTTC:LoadSection("6") end)
             task.wait(0.2)
-            local nextName=tostring(targetTrigger:GetAttribute("SectionName") or (sec+1))
-            if not glideTTC:IsSectionLoaded(nextName) then
-                pcall(function() glideTTC:LoadSection(nextName) end)
-            end
-        elseif sec<6 then
-            local nextName=tostring(sec+1)
-            if not glideTTC:IsSectionLoaded(nextName) then
-                pcall(function() glideTTC:LoadSection(nextName) end)
-            end
         end
-    end
 
-    -- Ensure Section 6 is loaded (EndZone RequireSection=6!)
-    if not glideTTC:IsSectionLoaded("6") then
-        pcall(function() glideTTC:LoadSection("6") end)
-        task.wait(0.25)
-    end
+        report("Smooth Gliding: approaching Above the Clouds EndZone...",92)
+        pcall(function() player:RequestStreamAroundAsync(END_ZONE_POS,6) end)
+        local endZone=atc:FindFirstChild("EndZone")
+        local endPos=endZone and endZone.Position or END_ZONE_POS
+        smoothGlideTo(endPos+Vector3.new(0,18,0),175)
+        while shouldContinue() and (tonumber(glideTTC.ActiveTrialTimer) or 0)<10.2 do
+            flyLV.VectorVelocity=Vector3.new(0,0.4,0)
+            task.wait(0.1)
+        end
+        report("Smooth Gliding: landing on EndZone to confirm unlock...",96)
+        smoothGlideTo(endPos+Vector3.new(0,3,0),120)
+        flyLV.Enabled=false
+        flyAO.Enabled=false
+        task.wait(0.45)
+        if glideTTC.ActiveTrialName=="AboveTheClouds" then
+            pcall(function() glideTTC:EndTrial("AboveTheClouds",true) end)
+        end
+        local dlFin=os.clock()+3.5
+        repeat task.wait(0.2) until isAboveCloudsUnlocked() or not shouldContinue() or os.clock()>=dlFin
+        if isAboveCloudsUnlocked() then
+            report("Gliding Challenge COMPLETE! Above the Clouds unlocked!",100)
+            return true,"Above the Clouds successfully unlocked!"
+        end
+        return true,"Gliding Challenge complete (EndZone landed)"
+    end)
+    cleanupFlight()
+    if not okRun then return false,tostring(resRun) end
+    return resRun,msgRun
+end
 
-    -- Glide smoothly to EndZone (Above the Clouds) & maintain realistic >=10s clear timer!
-    report("Auto Gliding: heading to Above the Clouds EndZone...",92)
-    pcall(function() player:RequestStreamAroundAsync(END_ZONE_POS,6) end)
-    local endZone=atc:FindFirstChild("EndZone")
-    local endPos=endZone and endZone.Position or END_ZONE_POS
-    glideToPoint(endPos+Vector3.new(0,18,0),155)
-    while shouldContinue() and (tonumber(glideTTC.ActiveTrialTimer) or 0)<10 do
-        keepAirborneStep(endPos+Vector3.new(0,18,0),endPos)
-        RunService.Heartbeat:Wait()
+local function farmPinionStageFish(fishList,locList,checkDoneFn,report,stageLabel,pct)
+    local router=getgenv().SNHubRouteToWaterSpot
+    if type(router)~="function" then return false,"Boat router not ready" end
+    report(stageLabel.." -> routing to "..tostring(locList[1]).."...",pct)
+    local okR,whyR=router(fishList,locList,false)
+    if not okR then return false,tostring(whyR) end
+    snapFishFilter.enabled=false
+    if SN.Flags.ReelControlEnabled and not SN.Flags.ReelControlEnabled:Get() then SN.Flags.ReelControlEnabled:Set(true) end
+    if SN.Flags.AutoFullReelBar and not SN.Flags.AutoFullReelBar:Get() then SN.Flags.AutoFullReelBar:Set(true) end
+    if SN.Flags.InstantShake and not SN.Flags.InstantShake:Get() then SN.Flags.InstantShake:Set(true) end
+    if SN.Flags.ReelBooster and not SN.Flags.ReelBooster:Get() then SN.Flags.ReelBooster:Set(true) end
+    selectedZone="Current Spot"
+    zoneDropdown:Set("Current Spot",true)
+    if not autoFishingToggle:Get() then autoFishingToggle:Set(true) end
+    local spot=getgenv().SNHubGetActiveMasterySpot and getgenv().SNHubGetActiveMasterySpot()
+    while alive() do
+        if checkDoneFn() then
+            if autoFishingToggle:Get() then autoFishingToggle:Set(false) end
+            return true,"Stage objective complete!"
+        end
+        if spot and type(getgenv().SNHubKeepMasteryBoat)=="function" then pcall(getgenv().SNHubKeepMasteryBoat,spot) end
+        if not autoFishingToggle:Get() then autoFishingToggle:Set(true) end
+        task.wait(1.0)
     end
-    -- Touch EndZone to finish & unlock Above the Clouds!
-    report("Auto Gliding: touching EndZone to confirm unlock...",96)
-    glideToPoint(endPos,120)
-    task.wait(0.45)
-    if glideTTC.ActiveTrialName=="AboveTheClouds" then
-        pcall(function() glideTTC:EndTrial("AboveTheClouds",true) end)
-    end
-    local dlFin=os.clock()+3.5
-    repeat task.wait(0.25) until isAboveCloudsUnlocked() or not shouldContinue() or os.clock()>=dlFin
-    if isAboveCloudsUnlocked() then
-        report("Gliding Challenge COMPLETE! Above the Clouds unlocked!",100)
-        return true,"Above the Clouds successfully unlocked!"
-    end
-    return true,"Gliding Challenge complete (EndZone touched)"
+    if autoFishingToggle:Get() then autoFishingToggle:Set(false) end
+    return false,"stopped"
 end
 
 local function runAutoGlidingFullQuest(shouldContinue,externalCb)
     local function report(msg,pct)
-        glideStatus:SetText("Auto Gliding: "..tostring(msg))
+        glideStatus:SetText("Pinion's Aria: "..tostring(msg))
         if pct then glideBar:Set(math.clamp(pct,0,100)) end
         if type(externalCb)=="function" then pcall(externalCb,msg,pct) end
     end
-    if isAboveCloudsUnlocked() then
-        report("Above the Clouds is already unlocked!",100)
-        return true,"Above the Clouds is already unlocked"
-    end
 
-    -- Stage 1: Ensure Hang Glider / AboveTheClouds TimeTrial is unlocked via Mysterious Songstress + Treble Bass!
-    local canStartTrial=ownsHangGlider()
-    if not canStartTrial and trialReqRF then
-        local okReq,resReq=pcall(function() return trialReqRF:InvokeServer("AboveTheClouds") end)
-        if okReq and resReq==true then
-            canStartTrial=true
-            if trialEndRE then pcall(function() trialEndRE:FireServer("AboveTheClouds",false,0) end) end
+    -- Stage 1 & 2: Ensure Hang Glider / AboveTheClouds TimeTrial unlocked via Mysterious Songstress + Treble Bass!
+    if not isAboveCloudsUnlocked() then
+        local canStartTrial=ownsHangGlider()
+        if not canStartTrial and trialReqRF then
+            local okReq,resReq=pcall(function() return trialReqRF:InvokeServer("AboveTheClouds") end)
+            if okReq and resReq==true then
+                canStartTrial=true
+                if trialEndRE then pcall(function() trialEndRE:FireServer("AboveTheClouds",false,0) end) end
+            end
         end
+
+        if not canStartTrial then
+            local attempts=0
+            while shouldContinue() and not ownsHangGlider() and attempts<4 do
+                attempts+=1
+                local st1,fin1=ariaQuestState("Aria_MusicalFish1")
+                if st1==1 and not fin1 then
+                    report("Stage 1/6: Talking to Mysterious Songstress (accepting Pinion's Aria)...",8)
+                    local okT,whyT=talkToSongstress(shouldContinue,5)
+                    if not okT then return false,whyT end
+                    task.wait(0.5)
+                end
+                st1,fin1=ariaQuestState("Aria_MusicalFish1")
+                local tbCount=countFishInInventory("Treble Bass")
+                if tbCount==0 or (st1==2 and not fin1 and attempts>=2) then
+                    local okF,whyF=farmTrebleBassWithMoosewoodBoat(shouldContinue,report)
+                    if not okF then return false,whyF end
+                end
+                report("Stage 2/6: Turning in Treble Bass to Mysterious Songstress for Hang Glider...",42)
+                local mTool
+                for _,mName in ipairs(MUSICAL_FISH_NAMES) do
+                    mTool=equipInventoryItemByName(mName)
+                    if mTool then break end
+                end
+                local okT2,whyT2=talkToSongstress(shouldContinue,6)
+                if not okT2 then return false,whyT2 end
+                if mTool and mTool.Parent==player.Character then
+                    pcall(function() mTool:Activate() end)
+                    task.wait(0.45)
+                    talkToSongstress(shouldContinue,4)
+                end
+                task.wait(0.6)
+                if ownsHangGlider() then break end
+                st1,fin1=ariaQuestState("Aria_MusicalFish1")
+                if st1==2 and not fin1 then
+                    local okF2,whyF2=farmTrebleBassWithMoosewoodBoat(shouldContinue,report)
+                    if not okF2 then return false,whyF2 end
+                end
+            end
+            if not ownsHangGlider() then
+                return false,"Hang Glider not received from Mysterious Songstress yet"
+            end
+            report("Hang Glider received! Starting AboveTheClouds Gliding Challenge...",55)
+        end
+
+        -- Stage 3: Smooth Zero-Lag Gliding TimeTrial (Castaway Cliffs -> Sections 1-6 -> Above the Clouds)
+        local okG,whyG=runAboveCloudsTimeTrial(shouldContinue,report)
+        if not okG then return false,whyG end
     end
 
-    if not canStartTrial then
-        local attempts=0
-        while shouldContinue() and not ownsHangGlider() and attempts<4 do
-            attempts+=1
-            local st1,fin1=ariaQuestState("Aria_MusicalFish1")
-            local st2,fin2=ariaQuestState("Aria_MusicalFish2")
-            if st1==1 and not fin1 then
-                report("Talking to Mysterious Songstress (accepting Pinion's Aria quest)...",8)
-                local okT,whyT=talkToSongstress(shouldContinue,5)
-                if not okT then return false,whyT end
-                task.wait(0.5)
-            end
-            st1,fin1=ariaQuestState("Aria_MusicalFish1")
-            -- Check if player has Treble Bass; if NOT, go to Moosewood Shipwright -> Spawn Boat -> TP to Treble Bass zone -> Auto Fish!
-            local tbCount=countFishInInventory("Treble Bass")
-            if tbCount==0 or (st1==2 and not fin1 and attempts>=2) then
-                local okF,whyF=farmTrebleBassWithMoosewoodBoat(shouldContinue,report)
-                if not okF then return false,whyF end
-            end
-            -- Equip Treble Bass (or any owned musical fish) & demonstrate/turn in to Mysterious Songstress!
-            report("Turning in / showing Treble Bass to Mysterious Songstress...",42)
-            local mTool
-            for _,mName in ipairs(MUSICAL_FISH_NAMES) do
-                mTool=equipInventoryItemByName(mName)
-                if mTool then break end
-            end
-            local okT2,whyT2=talkToSongstress(shouldContinue,6)
-            if not okT2 then return false,whyT2 end
-            if mTool and mTool.Parent==player.Character then
-                pcall(function() mTool:Activate() end)
-                task.wait(0.5)
-                talkToSongstress(shouldContinue,4)
-            end
+    if not glideFullPinionChain then
+        report("Above the Clouds unlocked!",100)
+        return true,"Above the Clouds unlocked!"
+    end
+
+    -- Stage 4: Aria_CatchDove -> Catch Harmonic Dove at Above the Clouds & return to Mysterious Songstress for Pinion's Aria!
+    local _,finDove=ariaQuestState("Aria_CatchDove")
+    if not finDove and not ownedRod("Pinion's Aria") and shouldContinue() then
+        local beforeDove=countFishInInventory("Harmonic Dove")
+        if beforeDove==0 then
+            local okD,whyD=farmPinionStageFish({"Harmonic Dove"},{"Above the Clouds","Skycrest"},function()
+                if not shouldContinue() then return true end
+                local _,fd=ariaQuestState("Aria_CatchDove")
+                return fd or countFishInInventory("Harmonic Dove")>beforeDove or ownedRod("Pinion's Aria")
+            end,report,"Stage 4/6: Catching Harmonic Dove (Above the Clouds)",72)
+            if not okD then return false,whyD end
+        end
+        if shouldContinue() then
+            report("Stage 4/6: Turning in Harmonic Dove to Mysterious Songstress...",80)
+            equipInventoryItemByName("Harmonic Dove")
+            talkToSongstress(shouldContinue,6)
             task.wait(0.6)
-            if ownsHangGlider() then break end
-            -- If Aria_MusicalFish1 still needs a freshly caught Treble Bass (inventory already had an old one), farm one now!
-            st1,fin1=ariaQuestState("Aria_MusicalFish1")
-            if st1==2 and not fin1 then
-                local okF2,whyF2=farmTrebleBassWithMoosewoodBoat(shouldContinue,report)
-                if not okF2 then return false,whyF2 end
-            end
         end
-        if not ownsHangGlider() then
-            return false,"Hang Glider not received from Mysterious Songstress yet"
-        end
-        report("Hang Glider received! Continuing to AboveTheClouds Gliding Challenge...",55)
     end
 
-    -- Stage 2: Complete the 6-Section Gliding Challenge from Castaway Cliffs -> EndZone Above the Clouds!
-    return runAboveCloudsTimeTrial(shouldContinue,report)
+    -- Stage 5: Aria_Tutorial -> Catch 42 fish at Crystal Cove using Pinion's Aria!
+    local stTut,finTut=ariaQuestState("Aria_Tutorial")
+    if not finTut and ownedRod("Pinion's Aria") and shouldContinue() then
+        if stTut==1 then talkToSongstress(shouldContinue,5) task.wait(0.5) end
+        local rfEquip=net:FindFirstChild("RF/Rod/Equip")
+        if rfEquip then pcall(function() rfEquip:InvokeServer("Pinion's Aria") end) task.wait(0.4) end
+        preferredRod="Pinion's Aria"
+        equipRod()
+        local _,ftCheck=ariaQuestState("Aria_Tutorial")
+        if not ftCheck then
+            local okTut,whyTut=farmPinionStageFish({},{"Crystal Cove"},function()
+                if not shouldContinue() then return true end
+                local stNow,ftNow=ariaQuestState("Aria_Tutorial")
+                return ftNow or stNow==3 or stNow==4
+            end,report,"Stage 5/6: Catching 42 fish at Crystal Cove with Pinion's Aria",88)
+            if not okTut then return false,whyTut end
+        end
+        if shouldContinue() then
+            report("Stage 5/6: Reporting Tutorial completion to Mysterious Songstress...",94)
+            talkToSongstress(shouldContinue,6)
+            task.wait(0.6)
+        end
+    end
+
+    -- Stage 6: Aria_FinalChallenge -> Report to Mysterious Songstress to lift Pinion's Aria restriction!
+    local _,finFinal=ariaQuestState("Aria_FinalChallenge")
+    if not finFinal and shouldContinue() then
+        report("Stage 6/6: Completing Pinion's Aria Finale with Mysterious Songstress...",97)
+        talkToSongstress(shouldContinue,6)
+        task.wait(0.5)
+    end
+
+    report("Pinion's Aria Full Quest COMPLETE!",100)
+    return true,"Pinion's Aria & Above the Clouds complete!"
 end
+
+glideCard:CreateToggle({Name="Full Pinion's Aria Questline (Glider + Rod + Tutorial)",Default=true,Flag="PinionFullChain",Callback=function(on)
+    glideFullPinionChain=on==true
+end})
 
 glideCard:CreateButton({Name="Check Status Gliding & Hang Glider",Callback=function()
     local u,hg,tb=refreshGlideStatus()
@@ -9135,6 +9285,174 @@ getgenv().SNHubIsAboveCloudsUnlocked=isAboveCloudsUnlocked
 getgenv().SNHubRunAutoGliding=runAutoGlidingFullQuest
 getgenv().SNHubFarmTrebleBass=farmTrebleBassWithMoosewoodBoat
 pcall(refreshGlideStatus)
+end)();
+
+(function()
+local termDataCtrl
+pcall(function() termDataCtrl=require(RS.client.legacyControllers.DataController) end)
+if not termDataCtrl then pcall(function() termDataCtrl=mobileSupport.requireIsolated(RS.client.legacyControllers.DataController) end) end
+local termStartRE=net:FindFirstChild("RE/Terminus/Start")
+local termPhaseRE=net:FindFirstChild("RE/Terminus/NextPhase")
+local termEndRE=net:FindFirstChild("RE/Terminus/End")
+local termBpEquipRE=net:FindFirstChild("RE/Backpack/Equip")
+
+local termCard=questTab:CreateSection("Auto Terminus Challenge (25-Phase Boss Gauntlet)",1)
+local termStatus=termCard:CreateLabel("Auto Terminus: OFF")
+local termBar=termCard:CreateProgress({Name="Terminus Challenge · Phase Progress",Value=0,Max=25})
+local termInfo=termCard:CreateParagraph({Title="Terminus Status",Content="Owns Terminus: - | Fragments: -\nAuto equips & activates Terminus, turns ON Auto Full Reel Bar + Reel Booster, and clears all 25 boss phases automatically."})
+
+local termActive=false
+local termPhase=0
+local termTotal=25
+local termBoss=""
+local termNextBoss=""
+local termRepeat=false
+local termClears=0
+
+local function countTermItem(itemName)
+    local total=0
+    local inv=termDataCtrl and termDataCtrl.InventoryReplicator and termDataCtrl.InventoryReplicator.Data and termDataCtrl.InventoryReplicator.Data.Inventory
+    if type(inv)=="table" then
+        for _,e in pairs(inv) do
+            if type(e)=="table" and tostring(e.name)==itemName then
+                total=total+math.max(1,tonumber(e.sub and e.sub.Stack) or tonumber(e.stack) or 1)
+            end
+        end
+        return math.floor(total)
+    end
+    for _,cont in ipairs({player.Character,player:FindFirstChildOfClass("Backpack")}) do
+        if cont and cont:FindFirstChild(itemName) then total+=1 end
+    end
+    return total
+end
+
+local function refreshTermUI(msg)
+    local tCnt=countTermItem("Terminus")
+    local fCnt=countTermItem("Terminus Fragment")
+    if msg then termStatus:SetText("Auto Terminus: "..tostring(msg)) end
+    termBar:SetMax(math.max(1,termTotal))
+    termBar:Set(math.clamp(termPhase,0,termTotal))
+    termInfo:SetContent(string.format("Terminus Owned: %d | Terminus Fragments: %d | Clears: %d\nChallenge: %s | Phase: %d / %d\nCurrent Boss: %s | Next: %s",
+        tCnt,fCnt,termClears,termActive and "ACTIVE" or "IDLE",termPhase,termTotal,termBoss~="" and termBoss or "-",termNextBoss~="" and termNextBoss or "-"))
+end
+
+if termStartRE and termStartRE:IsA("RemoteEvent") then
+    termStartRE.OnClientEvent:Connect(function()
+        if not alive() then return end
+        termActive=true
+        termPhase=0
+        refreshTermUI("Challenge STARTED! Clearing phases...")
+    end)
+end
+if termPhaseRE and termPhaseRE:IsA("RemoteEvent") then
+    termPhaseRE.OnClientEvent:Connect(function(pNum,pTot,bossName,nextName)
+        if not alive() then return end
+        termActive=true
+        termPhase=tonumber(pNum) or (termPhase+1)
+        termTotal=math.max(1,tonumber(pTot) or 25)
+        termBoss=tostring(bossName or "")
+        termNextBoss=tostring(nextName or "")
+        refreshTermUI(string.format("Phase %d/%d · Fighting %s",termPhase,termTotal,termBoss))
+    end)
+end
+if termEndRE and termEndRE:IsA("RemoteEvent") then
+    termEndRE.OnClientEvent:Connect(function()
+        if not alive() then return end
+        if termActive and termPhase>=termTotal then termClears+=1 end
+        termActive=false
+        termBoss=""
+        termNextBoss=""
+        refreshTermUI("Challenge ended! (Clears: "..tostring(termClears)..")")
+    end)
+end
+
+local function equipAndActivateTerminus()
+    local c=player.Character
+    local h=c and c:FindFirstChildOfClass("Humanoid")
+    local bp=player:FindFirstChildOfClass("Backpack")
+    if not (c and h and bp) or h.Health<=0 then return false,"Character not ready" end
+    if h.SeatPart then h.Sit=false task.wait(0.25) end
+    local tool=c:FindFirstChild("Terminus") or bp:FindFirstChild("Terminus")
+    if not tool and termBpEquipRE then
+        local inv=termDataCtrl and termDataCtrl.InventoryReplicator and termDataCtrl.InventoryReplicator.Data and termDataCtrl.InventoryReplicator.Data.Inventory
+        if type(inv)=="table" then
+            for k,e in pairs(inv) do
+                if type(e)=="table" and tostring(e.name)=="Terminus" then
+                    pcall(function() termBpEquipRE:FireServer(k) end)
+                    local dl=os.clock()+2.5
+                    repeat task.wait(0.1) tool=c:FindFirstChild("Terminus") or bp:FindFirstChild("Terminus") until tool or not alive() or os.clock()>=dl
+                    break
+                end
+            end
+        end
+    end
+    if not (tool and tool:IsA("Tool")) then
+        return false,"No Terminus item found in inventory/backpack"
+    end
+    if tool.Parent~=c then pcall(function() h:EquipTool(tool) end) task.wait(0.25) end
+    pcall(function() tool:Activate() end)
+    local dlStart=os.clock()+4.5
+    repeat task.wait(0.15) until termActive or not alive() or os.clock()>=dlStart
+    if not termActive then
+        pcall(function() tool:Activate() end)
+        task.wait(1.0)
+    end
+    return termActive,termActive and "Terminus Challenge active!" or "Server did not start Terminus Challenge"
+end
+
+termCard:CreateToggle({Name="Auto Repeat Terminus (Use All Owned)",Default=false,Flag="AutoTerminusRepeat",Callback=function(on)
+    termRepeat=on==true
+end})
+termCard:CreateButton({Name="Start Terminus Now",Callback=function()
+    task.spawn(function()
+        if SN.Flags.ReelControlEnabled and not SN.Flags.ReelControlEnabled:Get() then SN.Flags.ReelControlEnabled:Set(true) end
+        if SN.Flags.AutoFullReelBar and not SN.Flags.AutoFullReelBar:Get() then SN.Flags.AutoFullReelBar:Set(true) end
+        if SN.Flags.ReelBooster and not SN.Flags.ReelBooster:Get() then SN.Flags.ReelBooster:Set(true) end
+        local ok,msg=equipAndActivateTerminus()
+        refreshTermUI(msg)
+        SN:Notify({Title="Auto Terminus",Content=tostring(msg),Duration=5})
+    end)
+end})
+termCard:CreateToggle({Name="Auto Terminus (Full Auto 25-Phase Clear)",Default=false,Flag="AutoTerminus",Callback=function(on,active)
+    if not on then refreshTermUI("OFF") return end
+    if autoFishingToggle and autoFishingToggle:Get() then autoFishingToggle:Set(false) end
+    if SN.Flags.ReelControlEnabled and not SN.Flags.ReelControlEnabled:Get() then SN.Flags.ReelControlEnabled:Set(true) end
+    if SN.Flags.AutoFullReelBar and not SN.Flags.AutoFullReelBar:Get() then SN.Flags.AutoFullReelBar:Set(true) end
+    if SN.Flags.ReelBooster and not SN.Flags.ReelBooster:Get() then SN.Flags.ReelBooster:Set(true) end
+    if SN.Flags.InstantShake and not SN.Flags.InstantShake:Get() then SN.Flags.InstantShake:Set(true) end
+    local startedAtLeastOnce=false
+    while active() and alive() do
+        if not termActive then
+            if startedAtLeastOnce and not termRepeat then
+                refreshTermUI("Completed! (Enable Auto Repeat to run next)")
+                break
+            end
+            if countTermItem("Terminus")<=0 then
+                refreshTermUI("Waiting — no Terminus item owned (Fragments: "..tostring(countTermItem("Terminus Fragment"))..")")
+                task.wait(2.5)
+            else
+                refreshTermUI("Equipping & activating Terminus...")
+                local okS,whyS=equipAndActivateTerminus()
+                if okS then
+                    startedAtLeastOnce=true
+                else
+                    refreshTermUI(tostring(whyS).." · retrying...")
+                    task.wait(2.5)
+                end
+            end
+        else
+            if SN.Flags.ReelControlEnabled and not SN.Flags.ReelControlEnabled:Get() then SN.Flags.ReelControlEnabled:Set(true) end
+            if SN.Flags.AutoFullReelBar and not SN.Flags.AutoFullReelBar:Get() then SN.Flags.AutoFullReelBar:Set(true) end
+            if SN.Flags.ReelBooster and not SN.Flags.ReelBooster:Get() then SN.Flags.ReelBooster:Set(true) end
+            refreshTermUI(string.format("Clearing Phase %d/%d · %s",termPhase,termTotal,termBoss~="" and termBoss or "Boss"))
+            task.wait(0.4)
+        end
+    end
+    if alive() and SN.Flags.AutoTerminus and SN.Flags.AutoTerminus:Get() then
+        SN.Flags.AutoTerminus:Set(false,true)
+    end
+end})
+pcall(refreshTermUI)
 end)();
 
 (function()
@@ -10237,8 +10555,9 @@ end)();
         local low=string.lower(tostring(loc or ""))
         local out={}
         if low:find("deep",1,true) or low:find("abyss",1,true) or low:find("hadal",1,true) or low:find("atlantis",1,true) or low:find("submerged",1,true) then table.insert(out,{name="Basic Diving Gear",mode="Oxygen"}) end
-        if low:find("northern",1,true) or low:find("glacial",1,true) or low:find("cryogenic",1,true) or low:find("frigid",1,true) or low:find("summit",1,true) then table.insert(out,{name="Winter Cloak",mode="Cold"}) end
+        if low:find("northern",1,true) or low:find("glacial",1,true) or low:find("cryogenic",1,true) or low:find("frigid",1,true) or low:find("summit",1,true) or low:find("snow",1,true) or low:find("boreal",1,true) or low:find("overgrowth",1,true) or low:find("avalanche",1,true) then table.insert(out,{name="Winter Cloak",mode="Cold"}) end
         if low:find("scoria",1,true) then table.insert(out,{name="Scoria Armor",mode="Heat"}) end
+        if low:find("toxic",1,true) or low:find("plague",1,true) or low:find("lost jungle",1,true) then table.insert(out,{name="Gas Mask",mode="Toxic"}) end
         return out
     end
     function P.EnsureGear(loc,active)
@@ -10298,22 +10617,47 @@ end)();
         if not root or not h or h.Health<=0 then return false,"Character is not ready" end
         local claim=net:FindFirstChild("RF/CrabCage/Claim")
         if not claim then return false,"Crab cage claim remote unavailable" end
+
+        -- Freezing-water safety: equip cold gear automatically & NEVER drop player into freezing water!
+        local function ensureColdSafe()
+            local eqSurv=getgenv().SNHubEquipSurvival
+            if type(eqSurv)=="function" then pcall(eqSurv,"Cold") end
+        end
+        local function clearCagePad()
+            local oldPad=workspace:FindFirstChild("SN_CageSafePad")
+            if oldPad then pcall(function() oldPad:Destroy() end) end
+        end
+        local function spawnDryPadAt(pos)
+            clearCagePad()
+            local pad=mobileSupport.instanceNew("Part")
+            pad.Name="SN_CageSafePad"
+            pad.Anchored=true
+            pad.CanCollide=true
+            pad.Transparency=0.85
+            pad.Size=Vector3.new(10,1,10)
+            pad.CFrame=CFrame.new(pos.X,pos.Y,pos.Z)
+            pad.Parent=workspace
+            return pad
+        end
+
         for id,cage in pairs(cageController.ActiveCages or {}) do
             if cage.data and cage.data.s==cageShared.CageState.Claimable and cage.pos then
-                if (cage.pos.Position-root.Position).Magnitude>12 then
+                ensureColdSafe()
+                if (cage.pos.Position-root.Position).Magnitude>14 then
                     local route=getgenv().SNHubMasteryRoute
-                    if type(route)~="function" then return false,"Titan route is not ready for cage collection" end
+                    if type(route)~="function" then return false,"Boat route is not ready for cage collection" end
                     local pos=cage.pos.Position
                     local routed,why=route({Name="Owned Crab Cage",WaterPos=pos,Position=pos,Size=Vector3.new(20,8,20),LookPos=pos+Vector3.new(8,0,0)})
                     if not routed then return false,why end
-                    return true,"Titan returned within cage collection range"
+                    task.wait(0.2)
                 end
+                -- Claim directly while seated safely on boat (or dry pad) so player NEVER enters freezing water!
                 local ok,why=claim:InvokeServer(id)
                 if not ok then return false,tostring(why or "Cage claim rejected") end
                 local deadline=os.clock()+5
                 repeat task.wait(0.1) until cageController.ActiveCages[id]==nil or not continuing(active) or os.clock()>=deadline
                 if cageController.ActiveCages[id] then return false,"Cage claim has not replicated yet" end
-                report("Crab cage claim confirmed")
+                report("Crab cage claim confirmed (freeze-safe)")
                 return true
             end
         end
@@ -10327,43 +10671,69 @@ end)();
         for n,d in pairs(cageCatalog.byName or {}) do
             if P.Count(n)>0 and (tonumber(d.Durability) or 0)>=(tonumber(data.RequiredDurability) or 0) then cageName=n break end
         end
-        if not cageName then return false,"Required crab cage stock is empty" end
+        if not cageName then
+            local buyName=(name=="Penguin Pal" or (tonumber(data.RequiredDurability) or 0)>0) and "Reinforced Crab Cage" or "Crab Cage"
+            local bought,buyWhy=P.Buy(buyName,math.max(P.cageBatch,5),active)
+            if not bought then return false,"Crab cage stock empty & auto-buy failed: "..tostring(buyWhy) end
+            cageName=buyName
+        end
+        ensureColdSafe()
         local equipped,equipWhy=P.EquipItem(cageName,active)
         if not equipped then return false,equipWhy end
-        if h.SeatPart then
-            local seat=h.SeatPart
-            h.Sit=false task.wait(0.3)
-            if h.SeatPart then return false,"Waiting to leave boat seat for cage placement" end
-            c:PivotTo(seat.CFrame*CFrame.new(0,4,0))
-            task.wait(0.4)
+        local prevSeat=h.SeatPart
+        if prevSeat then
+            -- Spawn a dry floating safety pad ABOVE freezing water before standing up, then re-board right after placing!
+            local safePos=prevSeat.Position+Vector3.new(0,3.2,0)
+            spawnDryPadAt(safePos-Vector3.new(0,3.1,0))
+            h.Sit=false task.wait(0.25)
+            if h.SeatPart then clearCagePad() return false,"Waiting to leave boat seat for cage placement" end
+            c:PivotTo(CFrame.new(safePos))
+            root.AssemblyLinearVelocity=Vector3.zero
+            task.wait(0.25)
         end
-        if not cageShared.Constants.ALLOWED_STATES[h:GetState()] then return true,"Waiting for stable standing state before cage placement" end
-        local params=RaycastParams.new()
-        params.FilterType=Enum.RaycastFilterType.Include
-        params.FilterDescendantsInstances={mobileSupport.getFishingZones()}
-        params.IgnoreWater=false
-        for i=1,8 do
-            local angle=i*math.pi/4
-            local point=root.Position+Vector3.new(math.cos(angle)*6,2,math.sin(angle)*6)
-            local hit=workspace:Raycast(point,Vector3.new(0,-24,0),params)
-            if hit and hit.Normal.Y>0.1 and (root.Position-hit.Position).Magnitude<=cageShared.Constants.PLACE_RANGE then
-                local cf=cageShared:RoundCFrame(hit.Position,CFrame.new(hit.Position))
-                local free=cageShared:OccupancyCheck(cf)
-                local valid=cageShared:FindZone(cf,cageCatalog.byName[cageName].Id)
-                if free and valid then
-                    local place=net:FindFirstChild("RF/CrabCage/Place")
-                    if not place then return false,"Crab cage place remote unavailable" end
-                    local id,why=place:InvokeServer(cf,cageCatalog.byName[cageName].Id)
-                    if not id then return false,tostring(why or "Cage placement rejected") end
-                    local deadline=os.clock()+4
-                    repeat task.wait(0.1) until cageController.ActiveCages[id] or not continuing(active) or os.clock()>=deadline
-                    if not cageController.ActiveCages[id] then return false,"Server returned a cage ID but it did not replicate" end
-                    report("Crab cage placement confirmed: "..tostring(id))
-                    return true
+        local placedOk,placedMsg=false,"No valid cage placement within the game's 16-stud range"
+        if cageShared.Constants.ALLOWED_STATES[h:GetState()] then
+            local params=RaycastParams.new()
+            params.FilterType=Enum.RaycastFilterType.Include
+            params.FilterDescendantsInstances={mobileSupport.getFishingZones()}
+            params.IgnoreWater=false
+            for i=1,8 do
+                local angle=i*math.pi/4
+                local point=root.Position+Vector3.new(math.cos(angle)*6,2,math.sin(angle)*6)
+                local hit=workspace:Raycast(point,Vector3.new(0,-24,0),params)
+                if hit and hit.Normal.Y>0.1 and (root.Position-hit.Position).Magnitude<=cageShared.Constants.PLACE_RANGE then
+                    local cf=cageShared:RoundCFrame(hit.Position,CFrame.new(hit.Position))
+                    local free=cageShared:OccupancyCheck(cf)
+                    local valid=cageShared:FindZone(cf,cageCatalog.byName[cageName].Id)
+                    if free and valid then
+                        local place=net:FindFirstChild("RF/CrabCage/Place")
+                        if not place then placedMsg="Crab cage place remote unavailable" break end
+                        local id,why=place:InvokeServer(cf,cageCatalog.byName[cageName].Id)
+                        if not id then placedMsg=tostring(why or "Cage placement rejected") break end
+                        local deadline=os.clock()+4
+                        repeat task.wait(0.1) until cageController.ActiveCages[id] or not continuing(active) or os.clock()>=deadline
+                        if cageController.ActiveCages[id] then
+                            report("Crab cage placement confirmed: "..tostring(id))
+                            placedOk=true placedMsg="ok"
+                            break
+                        else
+                            placedMsg="Server returned a cage ID but it did not replicate"
+                            break
+                        end
+                    end
                 end
             end
+        else
+            placedOk=true
+            placedMsg="Waiting for stable standing state before cage placement"
         end
-        return false,"No valid cage placement within the game's 16-stud range"
+        -- Always re-board boat safely above freezing water & clean up temporary pad!
+        if prevSeat and prevSeat.Parent and h.Health>0 then
+            pcall(function() prevSeat:Sit(h) end)
+            task.wait(0.15)
+        end
+        clearCagePad()
+        return placedOk,placedMsg
     end
     function P.Prepare(name,loc,active)
         if not continuing(active) then return false,"Stopped" end
@@ -10724,13 +11094,27 @@ end)();
     getgenv().SNHubProgression=P
 end)();
 
--- Auto Masterline Rod (Full Autonomous State Machine in Rod Tab)
+-- Auto Masterline Rod (Full Autonomous State Machine — All 145/145 Journal Rods)
 local mlBestiaryMod,mlDataCtrl,mlRecipes,mlItemsLib,mlLegacyData
-pcall(function() mlBestiaryMod=mobileSupport.requireIsolated(RS.shared.modules.Bestiary) end)
-pcall(function() mlDataCtrl=mobileSupport.requireIsolated(RS.client.legacyControllers.DataController) end)
-pcall(function() mlRecipes=mobileSupport.requireIsolated(RS.shared.modules.library.recipes) end)
-pcall(function() mlItemsLib=mobileSupport.requireIsolated(RS.shared.modules.library.items) end)
-pcall(function() mlLegacyData=mobileSupport.requireIsolated(RS.client.modules.legacyLocalPlayerData) end)
+pcall(function() mlBestiaryMod=require(RS.shared.modules.Bestiary) end)
+pcall(function() mlDataCtrl=require(RS.client.legacyControllers.DataController) end)
+pcall(function() mlRecipes=require(RS.shared.modules.library.recipes) end)
+pcall(function() mlItemsLib=require(RS.shared.modules.library.items) end)
+pcall(function() mlLegacyData=require(RS.client.modules.legacyLocalPlayerData) end)
+if not mlBestiaryMod then pcall(function() mlBestiaryMod=mobileSupport.requireIsolated(RS.shared.modules.Bestiary) end) end
+if not mlDataCtrl then pcall(function() mlDataCtrl=mobileSupport.requireIsolated(RS.client.legacyControllers.DataController) end) end
+if not mlRecipes then pcall(function() mlRecipes=mobileSupport.requireIsolated(RS.shared.modules.library.recipes) end) end
+if not mlItemsLib then pcall(function() mlItemsLib=mobileSupport.requireIsolated(RS.shared.modules.library.items) end) end
+if not mlLegacyData then pcall(function() mlLegacyData=mobileSupport.requireIsolated(RS.client.modules.legacyLocalPlayerData) end) end
+
+local dailyShopRepRE=net:FindFirstChild("RE/DailyShop/ReplicateItems")
+local dailyShopBuyRE=net:FindFirstChild("RE/DailyShop/Purchase")
+local mlDailyShopCache={}
+if dailyShopRepRE and dailyShopRepRE:IsA("RemoteEvent") then
+    dailyShopRepRE.OnClientEvent:Connect(function(itemsTbl)
+        if type(itemsTbl)=="table" then mlDailyShopCache=itemsTbl end
+    end)
+end
 
 local claimAllRodRE=net:FindFirstChild("RE/RodJournal/ClaimAllRodRewards")
 local claimRodRE=net:FindFirstChild("RE/RodJournal/ClaimRodReward")
@@ -10856,6 +11240,7 @@ local function mlScanState()
         level=mlLevel(),
         bestiaryFound=0,bestiaryTotal=0,bestiaryPct=0,
         missingFish={},missingByLoc={},missingLocOrder={},
+        rodUnlockBestiaryLocs={},
         journalOwned=0,journalTotal=0,journalPct=0,
         claimableRodRewards=0,
         masterlineClaimed=false,auroraLanternClaimed=false,
@@ -10863,6 +11248,31 @@ local function mlScanState()
         topCoinZones={},
         totalInvItems=0,favProtectedCount=0,
     }
+    -- 0. Map EVERY Bestiary location that unlocks an unowned countable Rod Journal rod!
+    local function registerRodBestiaryLoc(locName,rodName)
+        if type(locName)~="string" or locName=="" or locName=="None" then return end
+        if not state.rodUnlockBestiaryLocs[locName] then state.rodUnlockBestiaryLocs[locName]={} end
+        if not table.find(state.rodUnlockBestiaryLocs[locName],rodName) then
+            table.insert(state.rodUnlockBestiaryLocs[locName],rodName)
+        end
+    end
+    for rName,rData in pairs(rodCatalog) do
+        if type(rName)=="string" and type(rData)=="table" and not rData.DEV and not rData.Unregistered and not mlOwnsRod(rName) then
+            if type(rData.BestiaryRequirement)=="table" then
+                for _,req in ipairs(rData.BestiaryRequirement) do
+                    if type(req)=="table" and type(req.Island)=="string" then
+                        registerRodBestiaryLoc(req.Island,rName)
+                    end
+                end
+            end
+        end
+    end
+    if not mlOwnsRod("Rod Of The Depths") or not mlOwnsRod("Onirifalx") then
+        registerRodBestiaryLoc("Vertigo","The Depths Unlock")
+    end
+    if not mlOwnsRod("Plaguereaver") or not mlOwnsRod("Toxinburst Rod") then
+        registerRodBestiaryLoc("Lost Jungle","Toxic Grove Unlock")
+    end
     -- 1. Exact Bestiary scan via game's Bestiary module
     local fishLib=library and library.fish or {}
     if mlBestiaryMod then
@@ -10891,9 +11301,14 @@ local function mlScanState()
             state.bestiaryPct=state.bestiaryTotal>0 and (state.bestiaryFound/state.bestiaryTotal*100) or 0
             for loc,list in pairs(state.missingByLoc) do
                 table.sort(list)
-                table.insert(state.missingLocOrder,{loc=loc,count=#list,fish=list})
+                local unlocks=state.rodUnlockBestiaryLocs[loc] or {}
+                table.insert(state.missingLocOrder,{loc=loc,count=#list,fish=list,unlocksRods=unlocks,isRodGate=#unlocks>0})
             end
-            table.sort(state.missingLocOrder,function(a,b) return a.count>b.count end)
+            table.sort(state.missingLocOrder,function(a,b)
+                if a.isRodGate~=b.isRodGate then return a.isRodGate end
+                if a.isRodGate and #a.unlocksRods~=#b.unlocksRods then return #a.unlocksRods>#b.unlocksRods end
+                return a.count>b.count
+            end)
             for loc,sumP in pairs(locSum) do
                 if (locCnt[loc] or 0)>=4 then
                     table.insert(state.topCoinZones,{loc=loc,avg=sumP/locCnt[loc],max=locMax[loc],count=locCnt[loc]})
@@ -10929,7 +11344,18 @@ local function mlScanState()
                 local rec=recipeMap[rName]
                 local price=tonumber(rData.Price)
                 local plan=rodQuestPlan(rName)
-                if rec then
+                local reqBest=type(rData.BestiaryRequirement)=="table" and rData.BestiaryRequirement or nil
+                local bestGateReady=true
+                if reqBest then
+                    for _,req in ipairs(reqBest) do
+                        if type(req)=="table" and type(req.Island)=="string" and state.missingByLoc[req.Island] and #state.missingByLoc[req.Island]>0 then
+                            bestGateReady=false break
+                        end
+                    end
+                end
+                if plan and #plan>0 and (not rec or not mlHasRecipeUnlocked(rec.key)) then
+                    table.insert(state.questRods,{name=rName,plan=plan,from=tostring(rData.From or "?"),level=tonumber(rData.LevelRequirement or rData.Level or rData.MinimumLevel) or 0})
+                elseif rec then
                     local unlocked=mlHasRecipeUnlocked(rec.key)
                     local missingMats={}
                     local allHave=true
@@ -10950,7 +11376,7 @@ local function mlScanState()
                         level=tonumber(rec.data.Level) or 0,unlocked=unlocked,
                         allHave=allHave,missingMats=missingMats,items=rec.data.Items or {},
                     })
-                elseif price and price<math.huge and not rData.Unpurchasable and not rData.LocalCurrency then
+                elseif price and price<math.huge and not rData.Unpurchasable and not rData.LocalCurrency and bestGateReady then
                     table.insert(state.buyable,{
                         name=rName,price=price,from=tostring(rData.From or "?"),
                         level=tonumber(rData.LevelRequirement or rData.Level or rData.MinimumLevel) or 0,data=rData,
@@ -10958,7 +11384,7 @@ local function mlScanState()
                 elseif plan and #plan>0 then
                     table.insert(state.questRods,{name=rName,plan=plan,from=tostring(rData.From or "?"),level=tonumber(rData.LevelRequirement or rData.Level or rData.MinimumLevel) or 0})
                 else
-                    table.insert(state.specialRods,{name=rName,from=tostring(rData.From or "?"),hint=tostring(rData.Hint or rData.Requirements or "")})
+                    table.insert(state.specialRods,{name=rName,from=tostring(rData.From or "?"),hint=tostring(rData.Hint or rData.Requirements or ""),bestReq=reqBest})
                 end
             end
         end
@@ -11529,23 +11955,92 @@ local function mlRunQuestRod(qrEntry,activeFn,state)
     return mlOwnsRod(rodName),mlOwnsRod(rodName) and "quest complete!" or "all quest stages complete, awaiting reward"
 end
 
+local mlLastMerchantScanAt=0
+local function mlCheckMerchantAndRandomRod(activeFn,state)
+    if os.clock()-mlLastMerchantScanAt<8 then return false end
+    mlLastMerchantScanAt=os.clock()
+    -- 1. Check Daily Shopkeeper stock (RE/DailyShop/ReplicateItems) for Random Rod or ANY unowned countable Journal Rod!
+    if dailyShopBuyRE and type(mlDailyShopCache)=="table" then
+        for slotKey,entry in pairs(mlDailyShopCache) do
+            if type(entry)=="table" and entry.reward=="Rod" and type(entry.name)=="string" and not mlOwnsRod(entry.name) then
+                local cost=tonumber(entry.price or entry.cost) or 0
+                if cost<=mlCoins() then
+                    mlStopFishingAndSell()
+                    mlStatus:SetText("Masterline [Daily Shop]: buying "..entry.name.." ("..mlFmtCoins(cost)..")!")
+                    mlUpdateWork("Merchant Watcher","Daily Shop Rod: "..entry.name,"Stocked in Daily Shopkeeper (Cost "..mlFmtCoins(cost)..")","Purchasing "..entry.name.." automatically!")
+                    pcall(function() dailyShopBuyRE:FireServer(slotKey) end)
+                    task.wait(0.8)
+                    if mlOwnsRod(entry.name) then
+                        SN:Notify({Title="Masterline Merchant Watcher",Content="Bought "..entry.name.." from Daily Shop!",Duration=6})
+                        return true
+                    end
+                end
+            end
+        end
+    end
+    -- 2. Watch for Travelling Merchant / Random Rod physical spawn anywhere in workspace!
+    local function tryBuyLiveInteractable(rodName)
+        if mlOwnsRod(rodName) then return false end
+        local rd=rodCatalog[rodName]
+        local price=rd and tonumber(rd.Price) or 0
+        if price>mlCoins() then return false end
+        local model=purchaseInteractable(rodName)
+        if model then
+            mlStatus:SetText("Masterline [Travelling Merchant]: detected "..rodName.."! Buying now...")
+            mlUpdateWork("Travelling Merchant Watcher","Live Rod Detected: "..rodName,"Price "..mlFmtCoins(price).." (Balance "..mlFmtCoins(mlCoins())..")","Pausing farm -> buying "..rodName.." before merchant leaves!")
+            local okB=mlBuyRodByName(rodName,rd)
+            if okB then
+                SN:Notify({Title="Travelling Merchant Caught!",Content="Purchased "..rodName.." automatically!",Duration=6})
+                return true
+            end
+        end
+        return false
+    end
+    if not mlOwnsRod("Random Rod") and tryBuyLiveInteractable("Random Rod") then return true end
+    local act=workspace:FindFirstChild("active")
+    local npcs=workspace:FindFirstChild("world") and workspace.world:FindFirstChild("npcs")
+    local merchantFound=false
+    for _,folder in ipairs({act,npcs}) do
+        for _,ch in ipairs(folder and folder:GetChildren() or {}) do
+            local ln=string.lower(ch.Name)
+            if ln:find("travelling",1,true) or ln:find("traveling",1,true) or ln:find("merchant boat",1,true) then
+                merchantFound=true break
+            end
+        end
+        if merchantFound then break end
+    end
+    if merchantFound then
+        for rName,rData in pairs(rodCatalog) do
+            if type(rName)=="string" and type(rData)=="table" and not rData.DEV and not rData.Unregistered and not mlOwnsRod(rName) then
+                if tryBuyLiveInteractable(rName) then return true end
+            end
+        end
+    end
+    return false
+end
+
 local function mlFarmBestiaryLocation(locEntry,activeFn,state)
     local locName=locEntry.loc
     if locName=="The Depths" and state and state.missingByLoc and #(state.missingByLoc.Vertigo or {})>0 then
         mlStatus:SetText("Masterline: completing Vertigo Bestiary prerequisite before The Depths")
-        return mlFarmBestiaryLocation({loc="Vertigo",fish=state.missingByLoc.Vertigo},activeFn,state)
+        return mlFarmBestiaryLocation({loc="Vertigo",fish=state.missingByLoc.Vertigo,unlocksRods={"The Depths Unlock"},isRodGate=true},activeFn,state)
     end
     local targetFish=locEntry.fish or {}
     local currentTarget=targetFish[1]
     if not currentTarget then return true,"location already complete" end
-    mlStatus:SetText(string.format("Masterline [Bestiary]: Moosewood boat -> %s (%d fish left)",locName,#targetFish))
-    mlUpdateWork("Stage 5 · Auto Bestiary 100%","Bestiary Location: "..locName,string.format("%d fish left: %s",#targetFish,table.concat(targetFish,", ",1,math.min(4,#targetFish))),"Spawning Moosewood Boat -> center of water zone "..locName)
+    local unlockTag=(locEntry.isRodGate and locEntry.unlocksRods and #locEntry.unlocksRods>0) and (" [Unlocks: "..table.concat(locEntry.unlocksRods,", ",1,math.min(2,#locEntry.unlocksRods)).."]") or ""
+    mlStatus:SetText(string.format("Masterline [Bestiary%s]: Moosewood boat -> %s (%d fish left)",unlockTag,locName,#targetFish))
+    mlUpdateWork(locEntry.isRodGate and "Stage 2 · Rod-Unlock Bestiary First" or "Stage 5 · Auto Bestiary 100%","Bestiary: "..locName..unlockTag,string.format("%d fish left: %s",#targetFish,table.concat(targetFish,", ",1,math.min(4,#targetFish))),"Spawning Moosewood Boat -> center of water zone "..locName)
     local okF,whyF=mlStartBoatFishingAt({currentTarget},{locName},false,state,activeFn)
     if not okF then return false,whyF end
     local lastDiscoverAt=os.clock()
     local prevMissing=#targetFish
     local maxStallSec=210
     while activeFn() and alive() do
+        if mlCheckMerchantAndRandomRod(activeFn,state) then
+            mlStopFishingAndSell()
+            return true,"Caught Travelling Merchant / Random Rod! Resuming..."
+        end
         local support=getgenv().SNHubProgression
         if support then
             local stepOk,stepWhy=support.Tick(activeFn)
@@ -11555,7 +12050,6 @@ local function mlFarmBestiaryLocation(locEntry,activeFn,state)
             pcall(getgenv().SNHubKeepMasteryBoat,mlActiveSpec)
         end
         if mlAutoFavOn then pcall(mlFavouriteNeededNow,state,targetFish) end
-        -- Count how many fish remain undiscovered in this location
         local rem={}
         for _,fn in ipairs(targetFish) do
             local okD,disc=pcall(function() return mlBestiaryMod and mlBestiaryMod:IsFishDiscovered(player,fn,false) end)
@@ -11563,7 +12057,7 @@ local function mlFarmBestiaryLocation(locEntry,activeFn,state)
         end
         if #rem==0 then
             mlStopFishingAndSell()
-            SN:Notify({Title="Location Bestiary Complete!",Content=locName.." 100% complete!",Duration=5})
+            SN:Notify({Title="Location Bestiary Complete!",Content=locName.." 100% complete!"..unlockTag,Duration=5})
             return true,"location "..locName.." 100% complete!"
         end
         if #rem<prevMissing then
@@ -11581,8 +12075,8 @@ local function mlFarmBestiaryLocation(locEntry,activeFn,state)
         end
         local lc=getgenv().SNHubLastCaughtFish
         local lcTxt=(type(lc)=="table" and lc.name) and (" · Last: "..lc.name) or ""
-        mlStatus:SetText(string.format("Masterline [Bestiary %s]: %d left (%s)%s",locName,#rem,rem[1] or "?",lcTxt))
-        mlUpdateWork("Stage 5 · Auto Bestiary 100%","Bestiary Location: "..locName,string.format("%d fish left: %s%s",#rem,table.concat(rem,", ",1,math.min(4,#rem)),#rem>4 and (" +"..(#rem-4).." more") or ""),"Auto Fishing ON at center of "..locName.." via Moosewood Boat")
+        mlStatus:SetText(string.format("Masterline [Bestiary %s%s]: %d left (%s)%s",locName,unlockTag,#rem,rem[1] or "?",lcTxt))
+        mlUpdateWork(locEntry.isRodGate and "Stage 2 · Rod-Unlock Bestiary First" or "Stage 5 · Auto Bestiary 100%","Bestiary: "..locName..unlockTag,string.format("%d fish left: %s%s",#rem,table.concat(rem,", ",1,math.min(4,#rem)),#rem>4 and (" +"..(#rem-4).." more") or ""),"Auto Fishing ON at "..locName.." (Watching Travelling Merchant & Random Rod)")
         task.wait(1.2)
     end
     mlStopFishingAndSell()
@@ -11666,6 +12160,28 @@ mlCtrlCard:CreateToggle({Name="Auto Masterline Rod (Full Auto)",Default=false,Fl
 
             local doJournal=(mlPriorityMode~="Focus Bestiary 100%")
             local doBestiary=(mlPriorityMode~="Focus Rod Journal (Craft + Buy + Quest)")
+
+            -- 1B. Always watch for Travelling Merchant & Random Rod first!
+            if mlCheckMerchantAndRandomRod(active,state) then
+                return
+            end
+
+            -- 1C. Fill Bestiaries that unlock an unowned Journal Rod FIRST!
+            if doBestiary and state.bestiaryPct<100 then
+                for _,locEntry in ipairs(state.missingLocOrder) do
+                    if not locEntry.isRodGate then break end
+                    if not (active() and alive()) then return end
+                    local sk="best:"..locEntry.loc
+                    if locEntry.loc~="Unknown" and locEntry.loc~="None" and not isSkipped(sk) then
+                        local okL,whyL=mlFarmBestiaryLocation(locEntry,active,state)
+                        if not okL then
+                            mlStatus:SetText("Masterline [Rod-Unlock Bestiary]: "..tostring(whyL))
+                            markSkip(sk,300)
+                        end
+                        return
+                    end
+                end
+            end
 
             -- 2. Stage Craftable Rods (ready first, then fishable missing materials)
             if doJournal and state.journalPct<100 then
@@ -13117,6 +13633,447 @@ totemDetails()
 end)();
 
 (function()
+local MERLIN_POS=Vector3.new(-949.85,222.27,-990.86)
+local merlinCard=totemTab:CreateSection("Auto Buy Merlin Luck (Sunstone)",2)
+local merlinStatus=merlinCard:CreateLabel("Merlin Luck: OFF")
+local merlinStacks=1
+local merlinRebuyBuffer=5
+local merlinBusy=false
+local merlinEstExpireAt=0
+local merlinBackoffUntil=0
+local merlinTotalBought=0
+local merlinStatusCtrl
+
+local function getStatusCtrl()
+    if merlinStatusCtrl then return merlinStatusCtrl end
+    pcall(function()
+        local m=RS:FindFirstChild("client") and RS.client:FindFirstChild("legacyControllers") and RS.client.legacyControllers:FindFirstChild("StatusEffectsController")
+        if m then
+            local ok,res=pcall(require,m)
+            if ok and type(res)=="table" then merlinStatusCtrl=res
+            else merlinStatusCtrl=mobileSupport.requireIsolated(m) end
+        end
+    end)
+    return merlinStatusCtrl
+end
+
+merlinCard:CreateSlider({Name="Merlin Luck Amount (Per Buy)",Min=1,Max=50,Default=1,Step=1,Suffix="x",Flag="MerlinLuckStacks",Callback=function(n)
+    merlinStacks=math.clamp(math.floor(tonumber(n) or 1),1,50)
+end})
+merlinCard:CreateSlider({Name="Re-Buy Buffer Before Expire",Min=0,Max=60,Default=5,Step=5,Suffix="s",Flag="MerlinLuckBuffer",Callback=function(n)
+    merlinRebuyBuffer=math.clamp(math.floor(tonumber(n) or 5),0,60)
+end})
+
+local function getMerlinCash()
+    local ls=player:FindFirstChild("leaderstats")
+    local cv=ls and ls:FindFirstChild("C$")
+    return cv and tonumber(cv.Value) or 0
+end
+
+local function parseClockStr(s)
+    if type(s)~="string" or s=="" then return 0 end
+    local nums={}
+    for d in string.gmatch(s,"%d+") do table.insert(nums,tonumber(d) or 0) end
+    if #nums==3 then return nums[1]*3600+nums[2]*60+nums[3]
+    elseif #nums==2 then return nums[1]*60+nums[2]
+    elseif #nums==1 then return nums[1] end
+    return 0
+end
+
+local function getMerlinLuckState()
+    local okNow,sNow=pcall(function() return workspace:GetServerTimeNow() end)
+    local nowSec=(okNow and type(sNow)=="number" and sNow>100000) and sNow or os.time()
+    local bestRem=0
+    local src="None"
+
+    -- Layer 1: Live server LuckBoost_ActiveTill attribute
+    local till=tonumber(player:GetAttribute("LuckBoost_ActiveTill")) or 0
+    if till>nowSec then
+        local r=till-nowSec
+        if r>bestRem then bestRem=r src="Attr" end
+    end
+
+    -- Layer 2: StatusEffectsController live replicator ("Luck" / "LuckMultiply")
+    local sec=getStatusCtrl()
+    if type(sec)=="table" and type(sec._replicator)=="table" and type(sec._replicator.Data)=="table" then
+        for key,val in pairs(sec._replicator.Data) do
+            if type(val)=="table" then
+                local idL=string.lower(tostring(val.Id or ""))
+                local kL=string.lower(tostring(key or ""))
+                if (idL=="luck" or idL=="luckmultiply" or string.find(kL,"merlin",1,true)) and not string.find(idL,"unlucky",1,true) then
+                    local et=tonumber(val.EndTime) or 0
+                    if et>nowSec then
+                        local r=et-nowSec
+                        if r>bestRem then bestRem=r src="Status" end
+                    end
+                end
+            end
+        end
+    end
+
+    -- Layer 3: HUD safezone statuses fallback
+    if bestRem<=0 then
+        local pg=player:FindFirstChildOfClass("PlayerGui")
+        local st=pg and pg:FindFirstChild("hud") and pg.hud:FindFirstChild("safezone") and pg.hud.safezone:FindFirstChild("statuses")
+        if st then
+            for _,ch in ipairs(st:GetChildren()) do
+                if ch:IsA("GuiObject") and ch.Visible then
+                    local nL=string.lower(ch.Name)
+                    local dn=ch:FindFirstChild("displayName")
+                    local dnL=dn and dn:IsA("TextLabel") and string.lower(dn.Text) or ""
+                    if (string.find(nL,"luck",1,true) or string.find(dnL,"lucky",1,true)) and not string.find(nL,"unlucky",1,true) and not string.find(dnL,"unlucky",1,true) then
+                        local tm=ch:FindFirstChild("timer")
+                        local secLeft=tm and tm:IsA("TextLabel") and parseClockStr(tm.Text) or 0
+                        if secLeft>bestRem then bestRem=secLeft src="HUD" end
+                    end
+                end
+            end
+        end
+    end
+
+    if bestRem>0 then
+        merlinEstExpireAt=0
+        return true,bestRem,src
+    end
+    local curBoost=tonumber(player:GetAttribute("LuckBoost_CurrentBoost")) or 0
+    if curBoost>0 and till<=0 then
+        return true,60,"BoostAttr"
+    end
+    if merlinEstExpireAt>os.clock() then
+        return true,merlinEstExpireAt-os.clock(),"Est"
+    end
+    return false,0,"Expired"
+end
+
+local function getMerlinOptions()
+    local pg=player:FindFirstChildOfClass("PlayerGui")
+    local sz=pg and pg:FindFirstChild("hud") and pg.hud:FindFirstChild("safezone")
+    local res={}
+    for _,container in ipairs({pg and pg:FindFirstChild("options"),sz and sz:FindFirstChild("options")}) do
+        if container and (not container:IsA("ScreenGui") or container.Enabled) then
+            for _,row in ipairs(container:GetDescendants()) do
+                if row.Name~="template" and row:IsA("GuiObject") and row.Visible then
+                    local btn=row:FindFirstChild("button")
+                    local txt=row:FindFirstChild("text")
+                    if btn and btn:IsA("GuiButton") and txt and txt:IsA("TextLabel") then
+                        local clean=tostring(txt.Text)
+                        clean=string.gsub(clean,"<[^>]+>","")
+                        clean=string.gsub(clean,'^%["',"")
+                        clean=string.gsub(clean,'"%]$',"")
+                        clean=string.gsub(clean,"^%s+","")
+                        clean=string.gsub(clean,"%s+$","")
+                        if clean~="" then
+                            table.insert(res,{btn=btn,text=clean,lower=string.lower(clean)})
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return res
+end
+
+local function pickMerlinOption(preferKeywords,avoidKeywords,timeoutSec)
+    local dl=os.clock()+(timeoutSec or 4.5)
+    local lastTexts=""
+    while alive() and os.clock()<dl do
+        local opts=getMerlinOptions()
+        if #opts>0 then
+            local all={}
+            local bestBtn,bestTxt,bestScore=nil,nil,-999
+            for _,o in ipairs(opts) do
+                table.insert(all,o.text)
+                local score=0
+                for _,bad in ipairs(avoidKeywords or {}) do
+                    if string.find(o.lower,bad,1,true) then score-=120 end
+                end
+                for _,good in ipairs(preferKeywords or {}) do
+                    if string.find(o.lower,good,1,true) then score+=40 end
+                end
+                if score>bestScore then bestScore=score bestBtn=o.btn bestTxt=o.text end
+            end
+            lastTexts=table.concat(all," | ")
+            if bestBtn and bestScore>0 then
+                pcall(activateGuiButton,bestBtn)
+                return true,bestTxt,lastTexts
+            end
+            return false,nil,lastTexts
+        end
+        task.wait(0.18)
+    end
+    return false,nil,lastTexts
+end
+
+local function dismissMerlinDialog()
+    pickMerlinOption({"see you","nevermind","farewell","leave","bye","not right now","not yet"},{},1.2)
+end
+
+local function buyMerlinLuckBatch(stacks,shouldContinue)
+    if merlinBusy then return false,"Merlin purchase already running" end
+    local want=math.clamp(math.floor(tonumber(stacks) or merlinStacks or 1),1,50)
+    if getMerlinCash()<5000 then return false,"Need at least 5,000 C$ for Merlin Luck" end
+    merlinBusy=true
+    local wasFishing=autoFishingToggle and autoFishingToggle:Get()==true
+    if wasFishing then autoFishingToggle:Set(false) end
+
+    -- Wait briefly for any active reel UI to end and unequip rod so Character:Can() == true
+    local reelWait=os.clock()+4.0
+    while alive() and os.clock()<reelWait do
+        local pg=player:FindFirstChildOfClass("PlayerGui")
+        if not (pg and pg:FindFirstChild("reel")) then break end
+        task.wait(0.18)
+    end
+    local char=player.Character
+    local hum=char and char:FindFirstChildOfClass("Humanoid")
+    local root=char and char:FindFirstChild("HumanoidRootPart")
+    local savedCF=char and char:GetPivot()
+    local prevSeat=hum and hum.SeatPart
+    if hum then pcall(function() hum:UnequipTools() end) end
+    task.wait(0.25)
+
+    local boughtCount=0
+    local errMsg=nil
+    local shopLocked=false
+    local lastDialogPayload=nil
+    local dsEv=RS:FindFirstChild("events") and RS.events:FindFirstChild("dialogstart")
+    local dsConn
+    if dsEv then
+        dsConn=dsEv.OnClientEvent:Connect(function(_,_,payload)
+            if type(payload)=="table" and type(payload.dialog)=="table" then
+                lastDialogPayload=payload
+            end
+        end)
+    end
+
+    local okWrap,wrapErr=pcall(function()
+        if not (char and hum and root and hum.Health>0) then errMsg="Character not ready" return end
+        if prevSeat then hum.Sit=false task.wait(0.25) end
+        pcall(function() player:RequestStreamAroundAsync(MERLIN_POS,6) end)
+        root.Anchored=true
+        char:PivotTo(CFrame.new(MERLIN_POS+Vector3.new(-2.4,0.5,2.6)))
+        root.AssemblyLinearVelocity=Vector3.zero
+        pcall(function() player:RequestStreamAroundAsync(MERLIN_POS,6) end)
+        task.wait(0.5)
+        root.Anchored=false
+        task.wait(0.15)
+
+        local merlin
+        local dl=os.clock()+5
+        repeat
+            local npcs=workspace:FindFirstChild("world") and workspace.world:FindFirstChild("npcs")
+            merlin=npcs and (npcs:FindFirstChild("Merlin") or npcs:FindFirstChild("Merlin",true))
+            if not merlin then task.wait(0.25) end
+        until merlin or not (shouldContinue and shouldContinue() or alive()) or os.clock()>=dl
+        if not merlin then errMsg="Merlin NPC not loaded at Sunstone Island" return end
+
+        local mPart=merlin:FindFirstChild("HumanoidRootPart") or merlin:FindFirstChildWhichIsA("BasePart",true)
+        local pr=merlin:FindFirstChildWhichIsA("ProximityPrompt",true)
+        if not (mPart and pr) then errMsg="Merlin prompt unavailable" return end
+
+        -- Stand directly in FRONT of Merlin using LookVector so prompt & line-of-sight always succeed
+        local frontPos=mPart.Position+mPart.CFrame.LookVector*3.5+Vector3.new(0,0.3,0)
+        char:PivotTo(CFrame.lookAt(frontPos,mPart.Position))
+        root.AssemblyLinearVelocity=Vector3.zero
+        task.wait(0.25)
+
+        local function triggerMerlinPrompt()
+            lastDialogPayload=nil
+            local cam=workspace.CurrentCamera
+            if cam then pcall(function() cam.CFrame=CFrame.lookAt(root.Position+Vector3.new(0,2,0),mPart.Position) end) end
+            pcall(function()
+                pr:InputHoldBegin()
+                task.wait(0.12)
+                pr:InputHoldEnd()
+            end)
+            if type(fireproximityprompt)=="function" then pcall(fireproximityprompt,pr) end
+            local w=os.clock()+3.0
+            while alive() and os.clock()<w and not lastDialogPayload and #getMerlinOptions()==0 do
+                task.wait(0.12)
+            end
+        end
+
+        local inPatronageMenu=false
+        for i=1,want do
+            if not alive() or (shouldContinue and not shouldContinue()) then break end
+            if getMerlinCash()<5000 then errMsg="Not enough C$ for remaining stacks" break end
+            merlinStatus:SetText(string.format("Merlin Luck: buying %d/%d at Sunstone...",i,want))
+            local cashBefore=getMerlinCash()
+            local _,remBefore=getMerlinLuckState()
+
+            local didClickBuy=false
+            if inPatronageMenu then
+                -- Fast repeat inside NODE[29] ("I'll take another.")
+                local okAnother=pickMerlinOption({"another","again","more luck","luck"},{"entire stock","else","see you","nevermind","relic"},3.5)
+                if okAnother then
+                    didClickBuy=true
+                else
+                    inPatronageMenu=false
+                end
+            end
+
+            if not didClickBuy then
+                if #getMerlinOptions()==0 then triggerMerlinPrompt() end
+                -- Step 1: Open Merlin's shop OR click direct Luck boost option (NEVER "I need power." = Relics!)
+                local ok1,picked1,seen1=pickMerlinOption(
+                    {"temporary luck","luck boost","more luck","luck","see your shop","your shop","shop","stock"},
+                    {"relic","need power","power","lure","xp","rift","shard","happy","problem","nevermind","see you","leave","bye","not right now","not yet"},
+                    6.0
+                )
+                if not ok1 then
+                    local hasShopChoices=false
+                    if lastDialogPayload and type(lastDialogPayload.dialog)=="table" and lastDialogPayload.dialog[27] and type(lastDialogPayload.dialog[27].choices)=="table" then
+                        hasShopChoices=next(lastDialogPayload.dialog[27].choices)~=nil
+                    end
+                    if not hasShopChoices then
+                        shopLocked=true
+                        errMsg="Merlin Shop locked — finish Merlin's Shard Quest (Sunstone Rifts) to unlock Luck Boost"
+                    else
+                        errMsg="No Luck option in Merlin menu ("..tostring(seen1)..")"
+                    end
+                    break
+                end
+
+                local p1L=string.lower(tostring(picked1 or ""))
+                -- If Step 1 entered "Can I see your shop", now pick Luck Boost inside NODE[27]
+                if not string.find(p1L,"luck",1,true) then
+                    task.wait(0.8)
+                    local ok2,_,seen2=pickMerlinOption(
+                        {"temporary luck","luck boost","more luck","luck"},
+                        {"lure","xp","relic","power","mirror","staff","book","nevermind","see you","leave","bye"},
+                        5.0
+                    )
+                    if not ok2 then
+                        errMsg="Luck Boost not currently in Merlin's shop ("..tostring(seen2)..")"
+                        break
+                    end
+                end
+                didClickBuy=true
+            end
+
+            -- Wait for purchase confirmation (or optional Yes/5,000 confirm prompt)
+            local stepDl=os.clock()+5.5
+            local confirmed=false
+            while alive() and os.clock()<stepDl do
+                local _,remNow=getMerlinLuckState()
+                if getMerlinCash()<cashBefore or remNow>remBefore+10 then
+                    confirmed=true
+                    break
+                end
+                local optsNow=getMerlinOptions()
+                if #optsNow>0 then
+                    local hasAnother=false
+                    for _,o in ipairs(optsNow) do
+                        if string.find(o.lower,"another",1,true) then hasAnother=true break end
+                    end
+                    if hasAnother then
+                        inPatronageMenu=true
+                        if getMerlinCash()<cashBefore then confirmed=true end
+                        break
+                    end
+                    -- Optional Yes/5,000 confirm step (older/variant dialog)
+                    pickMerlinOption({"yes","sure","5,000","5000","buy","deal","okay","accept"},{"relic","lure","xp","nevermind","see you","no","not","cancel"},0.25)
+                end
+                task.wait(0.22)
+            end
+
+            if confirmed or getMerlinCash()<cashBefore then
+                boughtCount+=1
+                merlinTotalBought+=1
+                -- Check if "I'll take another." menu is open for fast next stack
+                local w2=os.clock()+2.0
+                inPatronageMenu=false
+                while alive() and os.clock()<w2 do
+                    for _,o in ipairs(getMerlinOptions()) do
+                        if string.find(o.lower,"another",1,true) then inPatronageMenu=true break end
+                    end
+                    if inPatronageMenu then break end
+                    task.wait(0.15)
+                end
+            else
+                if not errMsg then errMsg="Merlin Luck purchase not confirmed (cooldown or unavailable)" end
+                break
+            end
+            task.wait(0.25)
+        end
+
+        dismissMerlinDialog()
+        task.wait(0.25)
+    end)
+
+    if dsConn then dsConn:Disconnect() end
+
+    -- Restore exact previous position & boat seat, then resume fishing
+    if char and player.Character==char and hum and hum.Health>0 and savedCF then
+        pcall(function() player:RequestStreamAroundAsync(savedCF.Position,4) end)
+        pcall(function()
+            char:PivotTo(savedCF)
+            if root and root.Parent then
+                root.AssemblyLinearVelocity=Vector3.zero
+                root.AssemblyAngularVelocity=Vector3.zero
+            end
+            if prevSeat and prevSeat.Parent then prevSeat:Sit(hum) end
+        end)
+    end
+    if wasFishing and alive() then
+        task.wait(0.25)
+        if autoFishingToggle and not autoFishingToggle:Get() then autoFishingToggle:Set(true) end
+    end
+    merlinBusy=false
+    if not okWrap then return false,tostring(wrapErr) end
+    if boughtCount>0 then
+        local hasLive=select(1,getMerlinLuckState())
+        if not hasLive then
+            merlinEstExpireAt=os.clock()+boughtCount*600
+        end
+        merlinBackoffUntil=0
+        return true,string.format("Bought %dx Merlin Luck (total %dx)",boughtCount,merlinTotalBought)
+    end
+    if shopLocked then
+        merlinBackoffUntil=os.clock()+60
+    else
+        merlinBackoffUntil=os.clock()+25
+    end
+    return false,tostring(errMsg or "Merlin Luck purchase not confirmed")
+end
+
+merlinCard:CreateButton({Name="Buy Merlin Luck Now",Callback=function()
+    task.spawn(function()
+        local ok,msg=withPurchase(function() return buyMerlinLuckBatch(merlinStacks,alive) end)
+        merlinStatus:SetText("Merlin Luck: "..tostring(msg))
+        SN:Notify({Title="Merlin Luck",Content=tostring(msg),Duration=5})
+    end)
+end})
+merlinCard:CreateToggle({Name="Auto Buy Merlin Luck (When Expired)",Default=false,Flag="AutoMerlinLuck",Callback=function(on,active)
+    if not on then merlinStatus:SetText("Merlin Luck: OFF") return end
+    merlinBackoffUntil=0
+    while active() and alive() do
+        local isActive,remSec,src=getMerlinLuckState()
+        local buf=merlinRebuyBuffer or 5
+        if isActive and remSec>buf then
+            local m=math.floor(remSec/60)
+            local s=math.floor(remSec%60)
+            merlinStatus:SetText(string.format("Merlin Luck: ACTIVE (%s) · %dm %02ds left · next buy %dx",tostring(src),m,s,merlinStacks))
+        elseif os.clock()<merlinBackoffUntil then
+            local retryIn=math.max(1,math.ceil(merlinBackoffUntil-os.clock()))
+            merlinStatus:SetText(string.format("Merlin Luck: waiting %ds to retry (%dx)",retryIn,merlinStacks))
+        else
+            merlinStatus:SetText(string.format("Merlin Luck: EXPIRED · TPing to Merlin to buy %dx...",merlinStacks))
+            local ok,msg=withPurchase(function() return buyMerlinLuckBatch(merlinStacks,function() return active() and alive() end) end)
+            merlinStatus:SetText("Merlin Luck: "..tostring(msg))
+            if not ok and merlinBackoffUntil<=os.clock() then
+                merlinBackoffUntil=os.clock()+25
+            end
+        end
+        task.wait(1.0)
+    end
+    merlinStatus:SetText("Merlin Luck: OFF")
+end})
+merlinCard:CreateParagraph({Title="Merlin Luck Info",Content="Detects live when your Merlin's Luck buff expires (LuckBoost_ActiveTill + StatusEffects + HUD), automatically TPs in front of Merlin at Sunstone Island, buys the exact slider amount (1-50x), then returns to your previous spot & boat and resumes fishing."})
+getgenv().SNHubBuyMerlinLuck=function(n) return withPurchase(function() return buyMerlinLuckBatch(n or merlinStacks,alive) end) end
+getgenv().SNHubMerlinLuckState=getMerlinLuckState
+end)();
+
+(function()
 local resourceController,accessoryData,dataController
 pcall(function()
     resourceController=mobileSupport.requireIsolated(RS.client.legacyControllers.EnvironmentResourceController)
@@ -13312,7 +14269,7 @@ local function equipSurvivalGear(forceMode)
         {"Advanced Oxygen Tank","Intermediate Oxygen Tank","Basic Oxygen Tank","Beginner Oxygen Tank"},
         suitPriority,
     }
-    if TOXIC_ZONES[curZone] then table.insert(groups,{"Gas Mask"}) end
+    if TOXIC_ZONES[curZone] or mode=="Toxic" then table.insert(groups,{"Gas Mask"}) end
     local equipped={}
     for _,group in ipairs(groups) do
         for _,name in ipairs(group) do
@@ -18966,7 +19923,7 @@ infoTab:CreateButton({Name="What's New / Changelogs",Callback=function()
 end})
 infoTab:CreateButton({Name="Refresh Stats",Callback=refreshStats})
 infoTab:CreateButton({Name="Stop All Automation",Callback=function()
-    for _,flag in ipairs({"FishingAutoBuyBait","FishingAutoOpenCrates","AutoCompanion","AutoGlidingFullQuest","FastLevelFarm","TopCoinFarm","AutoSantaQuestline","AutoPeppermint","AutoEvent","AutoGetRod","AutoRodMastery","AutoMasterlineRod","AutoFabulousRod","AutoFishing","AutoSpear","AutoHarpoon","AutoHarpoonClickOnly","AutoAuroraTotem","AutoOrnamentRush","AutoAppraise","AutoOpenBaitCrate","InstantShake","ReelBooster","AutoSell","AutoEnchant","InfiniteOxygen","AntiColdImmunity","AntiHeatImmunity","OxygenGuard","ColdGuard","AutoSurvivalGear","OaklingGuard","FishContactGuard"}) do
+    for _,flag in ipairs({"FishingAutoBuyBait","FishingAutoOpenCrates","AutoCompanion","AutoGlidingFullQuest","AutoTerminus","FastLevelFarm","TopCoinFarm","AutoSantaQuestline","AutoPeppermint","AutoEvent","AutoGetRod","AutoRodMastery","AutoMasterlineRod","AutoFabulousRod","AutoFishing","AutoSpear","AutoHarpoon","AutoHarpoonClickOnly","AutoAuroraTotem","AutoMerlinLuck","AutoOrnamentRush","AutoAppraise","AutoOpenBaitCrate","InstantShake","ReelBooster","AutoSell","AutoEnchant","InfiniteOxygen","AntiColdImmunity","AntiHeatImmunity","OxygenGuard","ColdGuard","AutoSurvivalGear","OaklingGuard","FishContactGuard"}) do
         local handle=SN.Flags[flag]
         if handle and handle:Get() then handle:Set(false) end
     end
@@ -18992,7 +19949,7 @@ sessionCatchStart=caughtCount()
 getgenv().SNHubFlags=SN.Flags
 getgenv().SNHubWindow=Window
 getgenv().SNHubStop=function()
-    for _,name in ipairs({"FishingAutoBuyBait","FishingAutoOpenCrates","AutoCompanion","AutoGlidingFullQuest","FastLevelFarm","TopCoinFarm","AutoSantaQuestline","AutoPeppermint","AutoEvent","AutoGetRod","AutoRodMastery","AutoMasterlineRod","AutoFabulousRod","AutoFishing","AutoSpear","AutoHarpoon","AutoHarpoonClickOnly","AutoAuroraTotem","AutoOrnamentRush","AutoAppraise","AutoOpenBaitCrate","AutoSell","AutoEnchant","InfiniteOxygen","AntiColdImmunity","AntiHeatImmunity","OxygenGuard","ColdGuard","AutoSurvivalGear","InstantShake","ReelBooster","OaklingGuard","FishContactGuard","Fullbright","FPSBoost"}) do
+    for _,name in ipairs({"FishingAutoBuyBait","FishingAutoOpenCrates","AutoCompanion","AutoGlidingFullQuest","AutoTerminus","FastLevelFarm","TopCoinFarm","AutoSantaQuestline","AutoPeppermint","AutoEvent","AutoGetRod","AutoRodMastery","AutoMasterlineRod","AutoFabulousRod","AutoFishing","AutoSpear","AutoHarpoon","AutoHarpoonClickOnly","AutoAuroraTotem","AutoMerlinLuck","AutoOrnamentRush","AutoAppraise","AutoOpenBaitCrate","AutoSell","AutoEnchant","InfiniteOxygen","AntiColdImmunity","AntiHeatImmunity","OxygenGuard","ColdGuard","AutoSurvivalGear","InstantShake","ReelBooster","OaklingGuard","FishContactGuard","Fullbright","FPSBoost"}) do
         local flag=SN.Flags[name]
         if flag and flag:Get() then flag:Set(false) end
     end
