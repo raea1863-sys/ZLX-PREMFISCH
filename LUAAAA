@@ -2074,6 +2074,166 @@ local SN = (function()
 			return isPaused
 		end
 
+		do
+			local currentLang = "English"
+			local langConn = nil
+			local EXACT_ID = {
+				["FISCHMAS"] = "FISCHMAS", ["FISHING"] = "MEMANCING", ["PROGRESSION"] = "PROGRESI",
+				["FUN"] = "HIBURAN", ["UTILITY"] = "UTILITAS", ["ZLAIX HUB"] = "ZLAIX HUB",
+				["Christmas"] = "Natal", ["Fishing"] = "Mancing", ["Events"] = "Event",
+				["Spear"] = "Tombak", ["Sell"] = "Jual", ["Rods"] = "Pancingan",
+				["Rod Quests"] = "Misi Rod", ["Enchant"] = "Enchan", ["Totems"] = "Totem",
+				["Survival"] = "Bertahan", ["Teleport"] = "Teleportasi", ["Fish Finder"] = "Cari Ikan",
+				["Inventory"] = "Inventaris", ["Visuals"] = "Visual", ["Fun"] = "Hiburan",
+				["Settings"] = "Pengaturan", ["Info"] = "Info",
+				["Status: Idle"] = "Status: Siaga", ["Status: Paused"] = "Status: Dijeda",
+				["Status: ready"] = "Status: siap",
+				["Auto Fishing"] = "Auto Mancing", ["Direct Water Cast"] = "Lempar Langsung ke Air",
+				["Random Cast Power"] = "Kekuatan Lempar Acak", ["Instant Shake"] = "Goyang Instan",
+				["Reel Booster"] = "Penguat Reel", ["Auto Full Reel Bar (Max Cap, No Overflow)"] = "Auto Bar Reel Penuh (Maks Cap)",
+				["Break Reel at Progress Threshold"] = "Putus Reel di Batas Progres",
+				["Quick Reel Control Preset"] = "Preset Cepat Kontrol Reel",
+				["Reset All Reel Controls to Default"] = "Reset Semua Kontrol Reel",
+				["Auto Harpoon"] = "Auto Harpun", ["Auto Spear"] = "Auto Tombak",
+				["Auto Sell"] = "Auto Jual", ["Sell All Now"] = "Jual Semua Sekarang",
+				["Auto Event + Boat TP + Fishing (All Events)"] = "Auto Event + TP Kapal + Mancing (Semua Event)",
+				["Go to Active Event Now"] = "Pergi ke Event Aktif Sekarang",
+				["Spawn Owned Boat (Moosewood Dock Safe)"] = "Spawn Kapal Dimiliki (Dermaga Moosewood)",
+				["Board Boat"] = "Naik Kapal", ["Unfreeze Boat Now"] = "Lepas Beku Kapal Sekarang",
+				["Auto Masterline Rod (Full Auto)"] = "Auto Masterline Rod (Otomatis Penuh)",
+				["Auto Fabulous Rod (Full Autonomous)"] = "Auto Fabulous Rod (Mandiri Penuh)",
+				["TITAN AUTOMATIC FARMS"] = "FARM OTOMATIS TITAN",
+				["Fast Levelling (Titan + Best Estimated XP Zone)"] = "Fast Levelling (Titan + Zona XP Terbaik)",
+				["Auto Farm C$ (Titan + Best Estimated Coin Zone)"] = "Auto Farm C$ (Titan + Zona Koin Terbaik)",
+				["Auto Gliding Full Quest"] = "Auto Misi Gliding Penuh",
+				["Infinite Oxygen"] = "Oksigen Tak Terbatas", ["Never Cold / Anti-Freeze"] = "Anti Dingin / Beku",
+				["Never Overheat / Anti-Heat"] = "Anti Panas", ["Hide Survival Overlays"] = "Sembunyikan Overlay Survival",
+				["Auto Anti-AFK (Always ON)"] = "Auto Anti-AFK (Selalu Aktif)",
+				["Anti-AFK (Always ON)"] = "Anti-AFK (Selalu Aktif)",
+				["Enable Webhook Monitor"] = "Aktifkan Monitor Webhook",
+				["Send Catch Notifications"] = "Kirim Notifikasi Tangkapan",
+				["Send Fisch Event Notifications"] = "Kirim Notifikasi Event Fisch",
+				["Send Test Webhook"] = "Kirim Tes Webhook",
+				["Fullbright"] = "Terang Penuh (Fullbright)", ["Fullbright Brightness"] = "Kecerahan Fullbright",
+				["FPS Boost (Low-Lag Mode)"] = "FPS Boost (Mode Anti-Lag)",
+				["FPS Boost Preset"] = "Preset FPS Boost",
+				["Disable Particles, Trails & Beams"] = "Matikan Partikel, Trail & Beam",
+				["Hide Other Players' Boats & VFX"] = "Sembunyikan Kapal & VFX Pemain Lain",
+				["Re-Optimize Streamed Map Now"] = "Optimalkan Ulang Map Sekarang",
+				["Unlock All Rod Skins (Equipment Bag)"] = "Buka Semua Skin Rod (Tas Equipment)",
+				["Filter Skins for This Rod Only"] = "Filter Skin Khusus Rod Ini",
+				["Apply Skin to Rod (3D Visuals + VFX + Per-Rod Save)"] = "Pasang Skin ke Rod (Visual 3D + VFX + Suara)",
+				["Reset This Rod Skin to Default"] = "Reset Skin Rod Ini ke Default",
+				["What's New / Changelogs"] = "Pembaruan / Changelog",
+				["Refresh Stats"] = "Segarkan Statistik",
+				["Stop All Automation"] = "Hentikan Semua Otomasi",
+				["Load Auto-Load Now"] = "Muat Config Auto-Load",
+				["Save Default Config"] = "Simpan Config Default",
+				["Hub Language"] = "Bahasa Hub",
+				["LANGUAGE / BAHASA"] = "BAHASA / LANGUAGE",
+				["ANTI-AFK PROTECTION"] = "PERLINDUNGAN ANTI-AFK",
+				["WEBHOOK MONITOR"] = "MONITOR WEBHOOK",
+				["FPS BOOST & PERFORMANCE"] = "FPS BOOST & PERFORMA",
+				["ROD SKIN CHANGER OVERHAUL"] = "PENGUBAH SKIN ROD OVERHAUL",
+				["OTHER SKIN CHANGER (HALOS, BOBBERS, LANTERNS)"] = "PENGUBAH SKIN LAIN (HALO, BOBBER, LANTERN)",
+				["CONFIG PROFILES"] = "PROFIL KONFIGURASI",
+				["MODULE STATUS"] = "STATUS MODUL",
+				["BOAT CONTROLS"] = "KONTROL KAPAL",
+				["AUTO MASTERLINE ROD CONTROLS"] = "KONTROL AUTO MASTERLINE ROD",
+				["MASTERLINE ROD STATUS & PROGRESS"] = "STATUS & PROGRES MASTERLINE ROD",
+				["AUTO FABULOUS ROD — CONTROLS"] = "KONTROL AUTO FABULOUS ROD",
+				["LIVE FABULOUS ROD STATUS & PROGRESS"] = "STATUS & PROGRES FABULOUS ROD",
+				["Auto Bestiary"] = "Auto Bestiary",
+				["Refresh Bestiary Locations"] = "Segarkan Lokasi Bestiary",
+				["Use Spear Fishing for Bestiary (Optional)"] = "Gunakan Tombak untuk Bestiary (Opsional)",
+				["Target Missing Bestiary Location"] = "Target Lokasi Bestiary Belum Lengkap",
+			}
+			local PREFIX_ID = {
+				{ "^Auto Fishing: OFF", "Auto Mancing: MATI" },
+				{ "^Auto Fishing: ON", "Auto Mancing: AKTIF" },
+				{ "^Auto Fishing:", "Auto Mancing:" },
+				{ "^FPS Boost: OFF", "FPS Boost: MATI" },
+				{ "^FPS Boost: ACTIVE", "FPS Boost: AKTIF" },
+				{ "^FPS Boost: ON", "FPS Boost: AKTIF" },
+				{ "^Anti%-AFK: ALWAYS ON", "Anti-AFK: SELALU AKTIF" },
+				{ "^Webhook: not configured", "Webhook: belum diatur" },
+				{ "^Webhook: active", "Webhook: aktif" },
+				{ "^Webhook: disabled", "Webhook: nonaktif" },
+				{ "^Webhook: URL saved", "Webhook: URL tersimpan" },
+				{ "^Status: Idle$", "Status: Siaga" },
+				{ "^Status: Paused$", "Status: Dijeda" },
+				{ "^Status: ready$", "Status: siap" },
+				{ "^Status: ", "Status: " },
+				{ "^Select Rod ", "Pilih Rod " },
+				{ "^Select Skin ", "Pilih Skin " },
+				{ "^Search Skin / Rod Name$", "Cari Nama Skin / Rod" },
+				{ "^Active: ", "Aktif: " },
+				{ "^UNLOCKED ALL ROD SKINS", "SEMUA SKIN ROD TERBUKA" },
+				{ "^Unlock All Rod Skins: OFF", "Buka Semua Skin Rod: MATI" },
+				{ "^Auto Event: OFF", "Auto Event: MATI" },
+				{ "^Auto Fabulous Rod: OFF", "Auto Fabulous Rod: MATI" },
+				{ "^Auto Fabulous Rod: ready", "Auto Fabulous Rod: siap" },
+				{ "^Masterline Rod: OFF", "Masterline Rod: MATI" },
+				{ "^Masterline Rod: ready", "Masterline Rod: siap" },
+				{ "^Language: ", "Bahasa: " },
+			}
+			local function toIndonesian(src)
+				if EXACT_ID[src] then return EXACT_ID[src] end
+				for _, rule in ipairs(PREFIX_ID) do
+					local replaced, cnt = string.gsub(src, rule[1], rule[2], 1)
+					if cnt > 0 then return replaced end
+				end
+				return nil
+			end
+			local function applyLangToObj(obj)
+				if not (obj and (obj:IsA("TextLabel") or obj:IsA("TextButton"))) then return end
+				if obj == bLic or obj == bFps or obj.Name == "PremiumLabel" then return end
+				local txt = obj.Text
+				if type(txt) ~= "string" or txt == "" then return end
+				if currentLang == "Bahasa Indonesia" then
+					local orig = obj:GetAttribute("SN_OrigEN")
+					if orig == nil then
+						local tr = toIndonesian(txt)
+						if tr and tr ~= txt then
+							obj:SetAttribute("SN_OrigEN", txt)
+							obj.Text = tr
+						end
+					else
+						local tr = toIndonesian(orig)
+						if tr and obj.Text ~= tr then
+							obj.Text = tr
+						end
+					end
+				else
+					local orig = obj:GetAttribute("SN_OrigEN")
+					if orig ~= nil then
+						obj.Text = orig
+						obj:SetAttribute("SN_OrigEN", nil)
+					end
+				end
+			end
+			function Window:SetLanguage(lang)
+				currentLang = (tostring(lang) == "Bahasa Indonesia") and "Bahasa Indonesia" or "English"
+				if langConn then pcall(function() langConn:Disconnect() end) langConn = nil end
+				if sg and sg.Parent then
+					for _, d in ipairs(sg:GetDescendants()) do
+						applyLangToObj(d)
+					end
+					if currentLang == "Bahasa Indonesia" then
+						langConn = gConn(sg.DescendantAdded:Connect(function(d)
+							if currentLang == "Bahasa Indonesia" then
+								task.defer(applyLangToObj, d)
+							end
+						end))
+					end
+				end
+				return currentLang
+			end
+			function Window:GetLanguage()
+				return currentLang
+			end
+		end
+
 		function Window:Destroy()
             if isDestroyed then return end
             for _,handle in pairs(Lib.Flags) do
@@ -3885,6 +4045,15 @@ end});
             end
         end
     end)
+end)();
+(function()
+    local langCard=settingsTab:CreateSection("Language / Bahasa",1)
+    local langStatus=langCard:CreateLabel("Language: English")
+    langCard:CreateDropdown({Name="Hub Language",Options={"English","Bahasa Indonesia"},Default="English",Flag="HubLanguage",Callback=function(choice)
+        local chosen=Window:SetLanguage(choice)
+        langStatus:SetText(chosen=="Bahasa Indonesia" and "Bahasa: Bahasa Indonesia (Aktif)" or "Language: English (Active)")
+    end})
+    langCard:CreateParagraph({Title="Language Switcher",Content="Switch the Hub interface instantly between English and Bahasa Indonesia. Your choice saves automatically with your config."})
 end)();
 -- Register every late-built page before any game-data lookup. On mobile, streamed
 -- folders can arrive later; navigation should remain present while modules load.
@@ -16961,15 +17130,19 @@ local moduleOk,moduleErr=pcall(function()
     local otherSkinSec=mobileSupport.tabs.Fun:CreateSection("Other Skin Changer (Halos, Bobbers, Lanterns)",2)
 
     local dcRef,AssetsMod,RodSkinsMod,RodSkinsEquipMod,CharMod,MonetizationMod,LegacyDataMod,SettingsCtrl,EmitMod
-    pcall(function() dcRef=mobileSupport.requireIsolated(RS.client.legacyControllers.DataController) end)
-    pcall(function() AssetsMod=mobileSupport.requireIsolated(RS.shared.utils.assets) end)
-    pcall(function() RodSkinsMod=mobileSupport.requireIsolated(RS.shared.modules.RodSkins) end)
-    pcall(function() RodSkinsEquipMod=mobileSupport.requireIsolated(RS.client.legacyControllers.EquipmentController.Components.Rods.RodSkinsEquipment) end)
-    pcall(function() CharMod=mobileSupport.requireIsolated(RS.shared.modules.character) end)
-    pcall(function() MonetizationMod=mobileSupport.requireIsolated(RS.shared.Monetization) end)
-    pcall(function() LegacyDataMod=mobileSupport.requireIsolated(RS.client.modules.legacyLocalPlayerData) end)
-    pcall(function() SettingsCtrl=mobileSupport.requireIsolated(RS.client.legacyControllers.SettingsController) end)
-    pcall(function() EmitMod=mobileSupport.requireIsolated(RS.packages.emit) end)
+    pcall(function() dcRef=require(RS.client.legacyControllers.DataController) end)
+    pcall(function() AssetsMod=require(RS.shared.utils.assets) end)
+    pcall(function() RodSkinsMod=require(RS.shared.modules.RodSkins) end)
+    pcall(function() RodSkinsEquipMod=require(RS.client.legacyControllers.EquipmentController.Components.Rods.RodSkinsEquipment) end)
+    pcall(function() CharMod=require(RS.shared.modules.character) end)
+    pcall(function() MonetizationMod=require(RS.shared.Monetization) end)
+    pcall(function() LegacyDataMod=require(RS.client.modules.legacyLocalPlayerData) end)
+    pcall(function() SettingsCtrl=require(RS.client.legacyControllers.SettingsController) end)
+    pcall(function() EmitMod=require(RS.packages.emit) end)
+    if not dcRef then pcall(function() dcRef=mobileSupport.requireIsolated(RS.client.legacyControllers.DataController) end) end
+    if not AssetsMod then pcall(function() AssetsMod=mobileSupport.requireIsolated(RS.shared.utils.assets) end) end
+    if not RodSkinsMod then pcall(function() RodSkinsMod=mobileSupport.requireIsolated(RS.shared.modules.RodSkins) end) end
+    if not RodSkinsEquipMod then pcall(function() RodSkinsEquipMod=mobileSupport.requireIsolated(RS.client.legacyControllers.EquipmentController.Components.Rods.RodSkinsEquipment) end) end
 
     local allRodsList={"Equipped Rod (Auto)"}
     for name in pairs(library and library.rods or {}) do
@@ -17158,6 +17331,11 @@ local moduleOk,moduleErr=pcall(function()
                     h.Transparency=h:GetAttribute("SN_OrigTrans")
                     h:SetAttribute("SN_OrigTrans",nil)
                 end
+                local tipAtt=h:FindFirstChild("tip")
+                if tipAtt and tipAtt:IsA("Attachment") and tipAtt:GetAttribute("SN_OrigTipCF")~=nil then
+                    pcall(function() tipAtt.CFrame=tipAtt:GetAttribute("SN_OrigTipCF") end)
+                    tipAtt:SetAttribute("SN_OrigTipCF",nil)
+                end
                 for _,c in ipairs(h:GetChildren()) do
                     if c:GetAttribute("SN_SkinVfx") then
                         c:Destroy()
@@ -17175,6 +17353,66 @@ local moduleOk,moduleErr=pcall(function()
         end
     end
 
+    local DEFAULT_WELD_C0=CFrame.new(-0.151,-1.013,-0.25)*CFrame.Angles(-1.5707963267948966,-3.141592653589793,0)
+
+    local function findRodToolByName(rodName)
+        if not rodName or rodName=="" then return rod() end
+        local c=player.Character
+        if c then
+            local t=c:FindFirstChild(rodName)
+            if t and t:IsA("Tool") and t:FindFirstChild("values") then return t end
+        end
+        local bp=player:FindFirstChildOfClass("Backpack")
+        if bp then
+            local t=bp:FindFirstChild(rodName)
+            if t and t:IsA("Tool") and t:FindFirstChild("values") then return t end
+        end
+        local fallback=rod()
+        return (fallback and fallback.Name==rodName) and fallback or nil
+    end
+
+    local function findSoundByPattern(container,names)
+        if not container then return nil end
+        for _,nm in ipairs(names) do
+            local exact=container:FindFirstChild(nm)
+            if exact and exact:IsA("Sound") then return exact end
+        end
+        local lowTargets={}
+        for _,nm in ipairs(names) do table.insert(lowTargets,string.lower(nm)) end
+        local list={}
+        for _,ch in ipairs(container:GetChildren()) do
+            if ch:IsA("Sound") and not ch:GetAttribute("temp") then
+                local ln=string.lower(ch.Name)
+                for _,t in ipairs(lowTargets) do
+                    if ln==t or ln:match("^"..t.."%d*$") then
+                        table.insert(list,ch)
+                        break
+                    end
+                end
+            end
+        end
+        if #list>0 then return list[math.random(1,#list)] end
+        return nil
+    end
+
+    local function applyHaloRecolor(rootInst)
+        if not (rootInst and SettingsCtrl) then return end
+        pcall(function()
+            local hc=SettingsCtrl:GetSettingValue("haloColor")
+            if type(hc)~="table" then return end
+            local col=Color3.fromRGB(hc.r or 255,hc.g or 255,hc.b or 255)
+            for _,d in ipairs(rootInst:QueryDescendants(".HaloColorablePart")) do
+                if d:IsA("BasePart") or d:IsA("Light") or d:IsA("SurfaceAppearance") then
+                    pcall(function() d.Color=col end)
+                elseif d:IsA("ParticleEmitter") or d:IsA("Beam") or d:IsA("Trail") then
+                    pcall(function() d.Color=ColorSequence.new(col) end)
+                elseif d:IsA("Decal") then
+                    pcall(function() d.Color3=col end)
+                end
+            end
+        end)
+    end
+
     local function applySkinModelToPart(targetModel,targetHandle,skinName,copyAnimsAndSounds,meta)
         local applyToken=(tonumber(targetModel:GetAttribute("SN_SkinApplyToken")) or 0)+1
         targetModel:SetAttribute("SN_SkinApplyToken",applyToken)
@@ -17184,87 +17422,68 @@ local moduleOk,moduleErr=pcall(function()
             skinContainer:Destroy()
             return false,"skin application superseded by newer request"
         end
-        local skinModel=skinContainer:FindFirstChild("Skin")
+        local skinModel=skinContainer:FindFirstChild("Skin") or skinContainer:FindFirstChildWhichIsA("Model")
         local vfxFolder=skinContainer:FindFirstChild("Vfx")
         if not skinModel then skinContainer:Destroy() return false,"skin model not found" end
-        local skinHandle=skinModel:FindFirstChild("handle") or skinModel:FindFirstChild("Handle") or skinModel.PrimaryPart
+        local skinHandle=skinModel:FindFirstChild("handle") or skinModel:FindFirstChild("Handle") or skinModel.PrimaryPart or skinModel:FindFirstChildWhichIsA("BasePart",true)
         if not (skinHandle and skinHandle:IsA("BasePart") and targetHandle and targetHandle:IsA("BasePart")) then
             skinContainer:Destroy()
             return false,"skin or rod handle not found"
         end
         if not skinModel.PrimaryPart then skinModel.PrimaryPart=skinHandle end
 
-        -- Rod and skin templates are streamed at unrelated world positions, so
-        -- their world translations are not mount offsets. Keep the skin's own
-        -- pivot-to-handle transform and its authored rotation relative to the
-        -- matching source rod; use the live rod handle as the mount position.
-        local targetRodName=type(meta)=="table" and meta.TargetRod
-        local sourceRodContainer=nil
-        local sourceHandle=nil
-        local sourceRodLookupAttempted=false
-        -- Skins marked for every rod still keep their own handle orientation;
-        -- when a source rod is known below, convert it into that rod's local pose.
-        local alignmentOffset=skinHandle.CFrame.Rotation
-        if targetRodName and targetRodName~="" and targetRodName~="All" then
-            sourceRodLookupAttempted=true
-            local okR,rodContainer=pcall(function() return AssetsMod.getCloneAsync("rod",targetRodName) end)
-            if okR and rodContainer then
-                sourceRodContainer=rodContainer
-                local rodModel=rodContainer:FindFirstChild(targetRodName) or rodContainer:FindFirstChildWhichIsA("Model")
-                sourceHandle=rodModel and (rodModel:FindFirstChild("handle") or rodModel:FindFirstChild("Handle") or rodModel.PrimaryPart)
-                if sourceHandle and sourceHandle:IsA("BasePart") then
-                    alignmentOffset=sourceHandle.CFrame.Rotation:ToObjectSpace(skinHandle.CFrame.Rotation)
-                else
-                    -- Keep the skin usable when its source rod template is not streamed.
-                    sourceRodContainer:Destroy()
-                    sourceRodContainer=nil
-                    sourceHandle=nil
-                end
+        -- Exact native Fisch WeldToArm C0/C1 alignment so EVERY skin sits at the exact real in-game pose!
+        local rootOffset=CFrame.identity
+        if copyAnimsAndSounds then
+            local skinC0=skinHandle:GetAttribute("OverrideWeldC0") or DEFAULT_WELD_C0
+            local skinC1=skinHandle:GetAttribute("OverrideWeldC1") or CFrame.identity
+            local baseWeld=targetHandle:FindFirstChild("WeldToArm")
+            local baseC0=(baseWeld and baseWeld:IsA("Motor6D") and baseWeld.C0) or targetHandle:GetAttribute("OverrideWeldC0") or DEFAULT_WELD_C0
+            local baseC1=(baseWeld and baseWeld:IsA("Motor6D") and baseWeld.C1) or targetHandle:GetAttribute("OverrideWeldC1") or CFrame.identity
+            if typeof(skinC0)=="CFrame" and typeof(baseC0)=="CFrame" then
+                rootOffset=baseC1*baseC0:Inverse()*skinC0*skinC1:Inverse()
+            end
+        else
+            local skinRootAtt=skinHandle:FindFirstChild("root",true) or skinHandle:FindFirstChild("Root",true)
+            local targetRootAtt=targetHandle:FindFirstChild("root",true) or targetHandle:FindFirstChild("Root",true)
+            if skinRootAtt and skinRootAtt:IsA("Attachment") and targetRootAtt and targetRootAtt:IsA("Attachment") then
+                rootOffset=targetRootAtt.CFrame*skinRootAtt.CFrame:Inverse()
             end
         end
 
-        local pivotFromHandle=skinHandle.CFrame:ToObjectSpace(skinModel:GetPivot())
-        local function findRootAttachment(part)
-            if not part then return nil end
-            return part:FindFirstChild("root",true) or part:FindFirstChild("Root",true)
+        -- Snapshot EVERY part's exact local CFrame relative to skinHandle BEFORE unanchoring/moving so zero detailed parts detach or collapse!
+        local relFrames={}
+        for _,d in ipairs(skinModel:GetDescendants()) do
+            if d:IsA("BasePart") then
+                relFrames[d]=skinHandle.CFrame:ToObjectSpace(d.CFrame)
+            end
         end
-        local skinRootAttachment=findRootAttachment(skinHandle)
-        local targetRootAttachment=findRootAttachment(targetHandle)
-        local sourceRootAttachment=findRootAttachment(sourceHandle)
-        local skinRootFromHandle=skinRootAttachment and skinHandle.CFrame:ToObjectSpace(skinRootAttachment.WorldCFrame)
-        local targetRootFromHandle=targetRootAttachment and targetHandle.CFrame:ToObjectSpace(targetRootAttachment.WorldCFrame)
-        local sourceRootFromHandle=sourceRootAttachment and sourceHandle.CFrame:ToObjectSpace(sourceRootAttachment.WorldCFrame)
-        -- Held-tool visuals use the complete authored skin-root rotation. This
-        -- keeps X/Y/Z from the skin together, so every character/tool animation
-        -- carries the skin with its own orientation instead of mixing in the
-        -- base rod's mount angles. The back visual keeps its already-correct
-        -- mount position and X/Y, with the skin-authored Z correction.
-        local desiredSkinHandleFrame
-        local mountRootFromHandle=targetRootFromHandle or sourceRootFromHandle or CFrame.new()
-        local skinPoseRotation=skinRootFromHandle and skinRootFromHandle.Rotation or alignmentOffset
-        local desiredRootRotation
-        if copyAnimsAndSounds then
-            desiredRootRotation=skinPoseRotation
-        else
-            local mountX,mountY=mountRootFromHandle:ToOrientation()
-            local _,_,skinZ=skinPoseRotation:ToOrientation()
-            desiredRootRotation=CFrame.Angles(mountX,mountY,skinZ)
-        end
-        local desiredHandleRotation=targetHandle.CFrame.Rotation*desiredRootRotation*skinPoseRotation:Inverse()
-        desiredSkinHandleFrame=CFrame.new(targetHandle.Position)*desiredHandleRotation
-        local desiredPivotFrame=desiredSkinHandleFrame*pivotFromHandle
-        local rootOffset=targetHandle.CFrame:ToObjectSpace(desiredSkinHandleFrame)
 
-        -- Hide every original rod part, including both Detail and Details containers.
+        local desiredSkinHandleFrame=targetHandle.CFrame*rootOffset
+
+        -- Hide original rod parts (preserving native fishing line/bobber parts)
         setOriginalRodVisualsVisible(targetModel,false)
 
-        -- Mount cloned 3D Skin model preserving all internal Welds/ManualWelds/Motor6Ds
+        -- Update targetHandle.tip attachment so the fishing line attaches directly to the skin's real tip!
+        if copyAnimsAndSounds then
+            local skinTip=skinHandle:FindFirstChild("tip")
+            local targetTip=targetHandle:FindFirstChild("tip")
+            if skinTip and skinTip:IsA("Attachment") and targetTip and targetTip:IsA("Attachment") then
+                if targetTip:GetAttribute("SN_OrigTipCF")==nil then
+                    targetTip:SetAttribute("SN_OrigTipCF",targetTip.CFrame)
+                end
+                pcall(function() targetTip.CFrame=rootOffset*skinTip.CFrame end)
+            end
+        end
+
+        -- Prepare cloned 3D Skin model preserving ALL Details, MeshParts, SurfaceAppearances, Highlights, Motor6Ds, Welds & VFX!
         skinModel.Name="SN_VisualSkinModel"
         for _,d in ipairs(skinModel:GetDescendants()) do
             if d:IsA("BasePart") then
                 d.CanCollide=false
                 d.Massless=true
                 d.Anchored=false
+                pcall(function() d.LocalTransparencyModifier=0 end)
             elseif d:IsA("Script") or d:IsA("LocalScript") then
                 d:Destroy()
             elseif d:IsA("Sound") then
@@ -17274,161 +17493,202 @@ local moduleOk,moduleErr=pcall(function()
             elseif d:IsA("ParticleEmitter") then
                 pcall(function() d:AddTag("IgnorePerformance") end)
                 if d.Rate>0 then d.Enabled=true end
-            elseif d:IsA("Beam") or d:IsA("Trail") or d:IsA("Light") or d:IsA("Highlight") then
+            elseif d:IsA("Beam") or d:IsA("Trail") or d:IsA("Light") then
                 pcall(function() d:AddTag("IgnorePerformance") end)
-                if not d:IsA("Highlight") then d.Enabled=true end
+                d.Enabled=true
+            elseif d:IsA("Highlight") then
+                pcall(function() d:AddTag("IgnorePerformance") end)
+                d.Enabled=true
             end
         end
-        if skinHandle and skinHandle:IsA("BasePart") then
-            skinModel:PivotTo(desiredPivotFrame)
-            local wc=mobileSupport.instanceNew("Weld")
-            wc.Name="SN_SkinRootWeld"
-            wc.Part0=targetHandle
-            wc.Part1=skinHandle
-            wc.C0=rootOffset
-            wc.C1=CFrame.new()
-            wc.Parent=skinHandle
-            local jointLinks={}
-            for _,joint in ipairs(skinModel:GetDescendants()) do
-                if joint:IsA("JointInstance") and joint.Part0 and joint.Part1 then
-                    table.insert(jointLinks,{joint.Part0,joint.Part1})
-                elseif joint:IsA("WeldConstraint") and joint.Part0 and joint.Part1 then
-                    table.insert(jointLinks,{joint.Part0,joint.Part1})
-                end
-            end
-            local connectedParts={[skinHandle]=true}
-            local changed=true
-            while changed do
-                changed=false
-                for _,link in ipairs(jointLinks) do
-                    local part0,part1=link[1],link[2]
-                    if connectedParts[part0] and not connectedParts[part1] then
-                        connectedParts[part1]=true
-                        changed=true
-                    elseif connectedParts[part1] and not connectedParts[part0] then
-                        connectedParts[part0]=true
-                        changed=true
-                    end
-                end
-            end
-            for _,d in ipairs(skinModel:GetDescendants()) do
-                if d:IsA("BasePart") and d~=skinHandle and not connectedParts[d] then
-                    local extraWc=mobileSupport.instanceNew("WeldConstraint")
-                    extraWc.Part0=skinHandle
-                    extraWc.Part1=d
-                    extraWc.Parent=d
-                end
-            end
+        applyHaloRecolor(skinModel)
 
-            -- Ensure Rod Aura VFX from Details or Vfx folder are also mounted & active on targetHandle
-            local hasRodAura=false
-            for _,d in ipairs(skinModel:GetDescendants()) do
-                if d:IsA("ParticleEmitter") or d:IsA("Beam") or d:IsA("Trail") then hasRodAura=true break end
+        -- Place every part at its exact authored relative CFrame from targetHandle*rootOffset!
+        skinHandle.CFrame=desiredSkinHandleFrame
+        for part,relCF in pairs(relFrames) do
+            if part~=skinHandle and part.Parent then
+                part.CFrame=desiredSkinHandleFrame*relCF
             end
-            if not hasRodAura and vfxFolder then
-                local auraVfx=vfxFolder:FindFirstChild("VFX") or vfxFolder:FindFirstChild("Aura")
-                if auraVfx and (auraVfx:IsA("BasePart") or auraVfx:IsA("Model")) then
-                    local auraClone=auraVfx:Clone()
-                    auraClone.Name="SN_SkinAura"
+        end
+
+        -- Weld skinHandle to targetHandle & retarget skinHandle's Motor6Ds to targetHandle so multi-part skin rigs (e.g. Amouria) animate LIVE!
+        local wc=mobileSupport.instanceNew("Weld")
+        wc.Name="SN_SkinRootWeld"
+        wc.Part0=targetHandle
+        wc.Part1=skinHandle
+        wc.C0=rootOffset
+        wc.C1=CFrame.new()
+        wc.Parent=skinHandle
+
+        if copyAnimsAndSounds then
+            for _,m6d in ipairs(skinHandle:GetChildren()) do
+                if m6d:IsA("Motor6D") and m6d.Part0==skinHandle and m6d.Part1 and m6d.Part1:IsA("BasePart") then
+                    local nm=m6d:Clone()
+                    nm.Part0=targetHandle
+                    nm.Part1=m6d.Part1
+                    nm.C0=rootOffset*m6d.C0
+                    nm.C1=m6d.C1
+                    nm:SetAttribute("SN_SkinVfx",true)
+                    nm.Parent=targetHandle
+                    m6d:Destroy()
+                end
+            end
+        end
+
+        -- Guarantee every part in Details is connected to the rig without breaking existing Motor6Ds/Welds
+        local jointLinks={}
+        for _,joint in ipairs(skinModel:GetDescendants()) do
+            if (joint:IsA("JointInstance") or joint:IsA("WeldConstraint")) and joint.Part0 and joint.Part1 then
+                table.insert(jointLinks,{joint.Part0,joint.Part1})
+            end
+        end
+        for _,joint in ipairs(targetHandle:GetChildren()) do
+            if joint:GetAttribute("SN_SkinVfx") and joint:IsA("Motor6D") and joint.Part0 and joint.Part1 then
+                table.insert(jointLinks,{skinHandle,joint.Part1})
+            end
+        end
+        local connectedParts={[skinHandle]=true}
+        local changed=true
+        while changed do
+            changed=false
+            for _,link in ipairs(jointLinks) do
+                local part0,part1=link[1],link[2]
+                if connectedParts[part0] and not connectedParts[part1] then
+                    connectedParts[part1]=true
+                    changed=true
+                elseif connectedParts[part1] and not connectedParts[part0] then
+                    connectedParts[part0]=true
+                    changed=true
+                end
+            end
+        end
+        for _,d in ipairs(skinModel:GetDescendants()) do
+            if d:IsA("BasePart") and d~=skinHandle and not connectedParts[d] then
+                local extraWc=mobileSupport.instanceNew("WeldConstraint")
+                extraWc.Part0=skinHandle
+                extraWc.Part1=d
+                extraWc.Parent=d
+            end
+        end
+
+        -- Ensure Rod Aura VFX from Details or Vfx folder are mounted & active
+        local hasRodAura=false
+        for _,d in ipairs(skinModel:GetDescendants()) do
+            if d:IsA("ParticleEmitter") or d:IsA("Beam") or d:IsA("Trail") then hasRodAura=true break end
+        end
+        if not hasRodAura and vfxFolder then
+            local auraVfx=vfxFolder:FindFirstChild("VFX") or vfxFolder:FindFirstChild("Aura")
+            if auraVfx and (auraVfx:IsA("BasePart") or auraVfx:IsA("Model")) then
+                local auraClone=auraVfx:Clone()
+                auraClone.Name="SN_SkinAura"
+                for _,ad in ipairs(auraClone:GetDescendants()) do
+                    if ad:IsA("BasePart") then ad.CanCollide=false ad.Massless=true ad.Anchored=false ad.Transparency=1
+                    elseif ad:IsA("ParticleEmitter") then pcall(function() ad:AddTag("IgnorePerformance") end) if ad.Rate>0 then ad.Enabled=true end
+                    elseif ad:IsA("Beam") or ad:IsA("Trail") or ad:IsA("Light") then pcall(function() ad:AddTag("IgnorePerformance") end) ad.Enabled=true end
+                end
+                if auraClone:IsA("BasePart") then
+                    auraClone.CanCollide=false auraClone.Massless=true auraClone.Anchored=false auraClone.Transparency=1
+                    auraClone.CFrame=skinHandle.CFrame
+                    local aw=mobileSupport.instanceNew("WeldConstraint") aw.Part0=skinHandle aw.Part1=auraClone aw.Parent=auraClone
+                else
+                    auraClone:PivotTo(skinHandle.CFrame)
                     for _,ad in ipairs(auraClone:GetDescendants()) do
-                        if ad:IsA("BasePart") then ad.CanCollide=false ad.Massless=true ad.Anchored=false ad.Transparency=1
-                        elseif ad:IsA("ParticleEmitter") then pcall(function() ad:AddTag("IgnorePerformance") end) if ad.Rate>0 then ad.Enabled=true end
-                        elseif ad:IsA("Beam") or ad:IsA("Trail") or ad:IsA("Light") then pcall(function() ad:AddTag("IgnorePerformance") end) ad.Enabled=true end
-                    end
-                    if auraClone:IsA("BasePart") then
-                        auraClone.CanCollide=false auraClone.Massless=true auraClone.Anchored=false auraClone.Transparency=1
-                        auraClone.CFrame=skinHandle.CFrame
-                        local aw=mobileSupport.instanceNew("WeldConstraint") aw.Part0=skinHandle aw.Part1=auraClone aw.Parent=auraClone
-                    else
-                        auraClone:PivotTo(skinHandle.CFrame)
-                        for _,ad in ipairs(auraClone:GetDescendants()) do
-                            if ad:IsA("BasePart") then
-                                local aw=mobileSupport.instanceNew("WeldConstraint") aw.Part0=skinHandle aw.Part1=ad aw.Parent=ad
-                            end
+                        if ad:IsA("BasePart") then
+                            local aw=mobileSupport.instanceNew("WeldConstraint") aw.Part0=skinHandle aw.Part1=ad aw.Parent=ad
                         end
                     end
-                    auraClone.Parent=skinModel
+                end
+                auraClone.Parent=skinModel
+            end
+        end
+
+        -- Copy ALL Animations, Sounds (from handle, skinModel, AND vfxFolder!), and Handle VFX cleanly!
+        if copyAnimsAndSounds then
+            local copiedSoundNames={}
+            local function copySoundObj(ch,skinAuthored)
+                if not (ch and ch:IsA("Sound") and ch.SoundId~="") then return end
+                local key=string.lower(ch.Name)
+                if not skinAuthored and copiedSoundNames[key] then return end
+                copiedSoundNames[key]=true
+                local existing=targetHandle:FindFirstChild(ch.Name)
+                if existing and existing:IsA("Sound") then
+                    if existing:GetAttribute("SN_OrigSoundId")==nil then
+                        existing:SetAttribute("SN_OrigSoundId",existing.SoundId)
+                        existing:SetAttribute("SN_OrigVol",existing.Volume)
+                    end
+                    existing.SoundId=ch.SoundId
+                    existing.Volume=math.max(ch.Volume,0.22)
+                    existing.Looped=ch.Looped
+                else
+                    local sc=ch:Clone()
+                    sc.Volume=math.max(sc.Volume,0.22)
+                    sc:SetAttribute("SN_SkinVfx",true)
+                    sc:SetAttribute("Owner",player.Name)
+                    sc:SetAttribute("OriginalVolume",sc.Volume)
+                    sc:AddTag("FishingSound")
+                    sc.Parent=targetHandle
                 end
             end
-
-            if copyAnimsAndSounds then
-                local function copyFromHandle(srcHandle,skinAuthored)
-                    if not srcHandle then return end
-                    for _,ch in ipairs(srcHandle:GetChildren()) do
-                        if ch:IsA("Animation") then
-                            local targetName=ch.Name
-                            local lowerName=string.lower(targetName)
-                            if lowerName=="idle" or lowerName=="walk" then targetName=lowerName end
-                            local existing=targetHandle:FindFirstChild(targetName)
-                            if existing and existing:IsA("Animation") then
-                                -- Rod fallback assets must never replace an animation
-                                -- authored by the selected skin (idle/walk pose included).
-                                if skinAuthored or not existing:GetAttribute("SN_SkinAuthoredAnim") then
-                                    if existing:GetAttribute("SN_OrigAnimId")==nil then existing:SetAttribute("SN_OrigAnimId",existing.AnimationId) end
-                                    existing.AnimationId=ch.AnimationId
-                                    if skinAuthored then existing:SetAttribute("SN_SkinAuthoredAnim",true) end
-                                end
-                            else
-                                local c=ch:Clone()
-                                c.Name=targetName
-                                c:SetAttribute("SN_SkinVfx",true)
-                                if skinAuthored then c:SetAttribute("SN_SkinAuthoredAnim",true) end
-                                c.Parent=targetHandle
+            local function copyFromHandle(srcHandle,skinAuthored)
+                if not srcHandle then return end
+                for _,ch in ipairs(srcHandle:GetChildren()) do
+                    if ch:IsA("Animation") then
+                        local targetName=ch.Name
+                        local lowerName=string.lower(targetName)
+                        if lowerName=="idle" or lowerName=="walk" then targetName=lowerName end
+                        local existing=targetHandle:FindFirstChild(targetName)
+                        if existing and existing:IsA("Animation") then
+                            if skinAuthored or not existing:GetAttribute("SN_SkinAuthoredAnim") then
+                                if existing:GetAttribute("SN_OrigAnimId")==nil then existing:SetAttribute("SN_OrigAnimId",existing.AnimationId) end
+                                existing.AnimationId=ch.AnimationId
+                                if skinAuthored then existing:SetAttribute("SN_SkinAuthoredAnim",true) end
                             end
-                        elseif ch:IsA("Sound") then
-                            local existing=targetHandle:FindFirstChild(ch.Name)
-                            if existing and existing:IsA("Sound") then
-                                if existing:GetAttribute("SN_OrigSoundId")==nil then
-                                    existing:SetAttribute("SN_OrigSoundId",existing.SoundId)
-                                    existing:SetAttribute("SN_OrigVol",existing.Volume)
-                                end
-                                existing.SoundId=ch.SoundId
-                                existing.Volume=ch.Volume
-                                existing.Looped=ch.Looped
-                            else
-                                local c=ch:Clone()
-                                c:SetAttribute("SN_SkinVfx",true)
-                                c:SetAttribute("Owner",player.Name)
-                                c:SetAttribute("OriginalVolume",c.Volume)
-                                c:AddTag("FishingSound")
-                                c.Parent=targetHandle
-                            end
-                        elseif ch:IsA("ParticleEmitter") or ch:IsA("Beam") or ch:IsA("Trail") or ch:IsA("Light") or ch:IsA("Attachment") or ch.Name=="disabledAnimations" then
+                        else
                             local c=ch:Clone()
+                            c.Name=targetName
                             c:SetAttribute("SN_SkinVfx",true)
-                            pcall(function() c:AddTag("IgnorePerformance") end)
-                            if c:IsA("ParticleEmitter") and c.Rate>0 then c.Enabled=true
-                            elseif c:IsA("Beam") or c:IsA("Trail") or c:IsA("Light") then c.Enabled=true end
+                            if skinAuthored then c:SetAttribute("SN_SkinAuthoredAnim",true) end
                             c.Parent=targetHandle
                         end
+                    elseif ch:IsA("Sound") then
+                        copySoundObj(ch,skinAuthored)
+                    elseif ch:IsA("ParticleEmitter") or ch:IsA("Beam") or ch:IsA("Trail") or ch:IsA("Light") or ch.Name=="disabledAnimations" then
+                        local c=ch:Clone()
+                        c:SetAttribute("SN_SkinVfx",true)
+                        pcall(function() c:AddTag("IgnorePerformance") end)
+                        if c:IsA("ParticleEmitter") and c.Rate>0 then c.Enabled=true
+                        elseif c:IsA("Beam") or c:IsA("Trail") or c:IsA("Light") then c.Enabled=true end
+                        c.Parent=targetHandle
                     end
                 end
-                copyFromHandle(skinHandle,true)
-                -- Fallback: if skin inherits animations/sounds/aura VFX from TargetRod, copy those too!
-                if targetRodName and targetRodName~="" and targetRodName~="All" then
-                    local hasAnim=skinHandle:FindFirstChildWhichIsA("Animation")~=nil
-                    local hasSnd=skinHandle:FindFirstChildWhichIsA("Sound")~=nil
-                    if not hasAnim or not hasSnd or not hasRodAura then
-                        local rodContainer=sourceRodContainer
-                        local destroyRodContainer=false
-                        if not rodContainer and not sourceRodLookupAttempted then
-                            local okR,newRodContainer=pcall(function() return AssetsMod.getCloneAsync("rod",targetRodName) end)
-                            if okR and newRodContainer then
-                                rodContainer=newRodContainer
-                                destroyRodContainer=true
-                            end
+            end
+            copyFromHandle(skinHandle,true)
+            -- Also scan ALL descendants of skinContainer for any Sounds located in Details/Vfx!
+            for _,d in ipairs(skinContainer:GetDescendants()) do
+                if d:IsA("Sound") and d.Parent~=skinHandle then
+                    copySoundObj(d,true)
+                end
+            end
+            -- Fallback: if skin inherits animations or sounds from TargetRod (e.g. Amouria, Frosted Oscar), copy TargetRod's template handle assets too!
+            local targetRodName=type(meta)=="table" and meta.TargetRod
+            if targetRodName and targetRodName~="" and targetRodName~="All" then
+                local hasAnim=skinHandle:FindFirstChildWhichIsA("Animation")~=nil
+                local hasSnd=next(copiedSoundNames)~=nil
+                if not hasAnim or not hasSnd then
+                    local okR,rodContainer=pcall(function() return AssetsMod.getCloneAsync("rod",targetRodName) end)
+                    if okR and rodContainer then
+                        local rodModel=rodContainer:FindFirstChild(targetRodName) or rodContainer:FindFirstChildWhichIsA("Model")
+                        local rHandle=rodModel and (rodModel:FindFirstChild("handle") or rodModel:FindFirstChild("Handle") or rodModel.PrimaryPart)
+                        if rHandle then copyFromHandle(rHandle,false) end
+                        for _,d in ipairs(rodContainer:GetDescendants()) do
+                            if d:IsA("Sound") and d.Parent~=rHandle then copySoundObj(d,false) end
                         end
-                        if rodContainer then
-                            local rodModel=rodContainer:FindFirstChild(targetRodName) or rodContainer:FindFirstChildWhichIsA("Model")
-                            local rHandle=rodModel and (rodModel:FindFirstChild("handle") or rodModel:FindFirstChild("Handle") or rodModel.PrimaryPart)
-                            if rHandle then copyFromHandle(rHandle,false) end
-                            if destroyRodContainer then rodContainer:Destroy() end
-                        end
+                        rodContainer:Destroy()
                     end
                 end
             end
         end
-        if sourceRodContainer then sourceRodContainer:Destroy() sourceRodContainer=nil end
+
         if not targetModel.Parent or targetModel:GetAttribute("SN_SkinApplyToken")~=applyToken then
             skinContainer:Destroy()
             return false,"skin application superseded by newer request"
@@ -17447,7 +17707,7 @@ local moduleOk,moduleErr=pcall(function()
         -- Kickstart aura ParticleEmitters so they are immediately visible
         for _,d in ipairs(skinModel:GetDescendants()) do
             if d:IsA("ParticleEmitter") and d.Enabled then
-                pcall(function() d:Emit(math.min(3,math.max(1,math.floor(d.Rate/5)))) end)
+                pcall(function() d:Emit(math.min(4,math.max(1,math.floor(d.Rate/4)))) end)
             end
         end
         return true
@@ -17533,6 +17793,8 @@ local moduleOk,moduleErr=pcall(function()
         if not isEq then applySkinWeldAccessories(skinName,false) end
     end
 
+    local attachToolWatcher
+
     local function applyVisualRodSkinToTool(tool,skinName,doReequip)
         if not (tool and tool.Parent and AssetsMod) then return false,"tool/assets not ready" end
         clearRodVisuals(tool)
@@ -17550,24 +17812,12 @@ local moduleOk,moduleErr=pcall(function()
         local isEq=(tool.Parent==char)
         applySkinWeldAccessories(skinName,isEq)
         pcall(function() tool:SetAttribute("Skin",skinName) tool:SetAttribute("RodSkin",skinName) end)
+        if type(attachToolWatcher)=="function" then pcall(attachToolWatcher,tool) end
 
-        -- Reload rodClient so cached AnimationTracks (casthold, throw, waiting, walk, idle) & Sounds update natively without fighting a second idleTrack!
-        local rcScript=tool:FindFirstChild("rodClient")
-        if rcScript and rcScript:IsA("LocalScript") then
-            pcall(function()
-                rcScript.Disabled=true
-                task.wait()
-                if rcScript.Parent==tool then rcScript.Disabled=false end
-            end)
-        end
+        -- Keep native rodClient alive (NEVER disable/re-enable rodClient or force unequip-loop, which breaks sounds!)
         stopRodAnimationTracks(tool)
 
         local h=char and char:FindFirstChildOfClass("Humanoid")
-        if doReequip and tool.Parent==char and h and h.Health>0 then
-            S.applying=true
-            pcall(function() h:UnequipTools() task.wait(0.08) h:EquipTool(tool) end)
-            task.delay(0.35,function() S.applying=false end)
-        end
         if tool.Parent==char then
             S.visualCleanups.animationTool=tool
             local idleAnim=realHandle:FindFirstChild("idle")
@@ -17665,11 +17915,23 @@ local moduleOk,moduleErr=pcall(function()
                 syncMovementAnimation()
                 S.visualCleanups.movementAnimConn=RunService.Heartbeat:Connect(syncMovementAnimation)
             end
-            local loopSnd=realHandle:FindFirstChild("Loop") or realHandle:FindFirstChild("Idle")
+            -- Play Equip sound once + start ambient Loop/Idle/Back sound!
+            local eqSnd=findSoundByPattern(realHandle,{"Equip","equip"})
+            if eqSnd then
+                pcall(function()
+                    local s=eqSnd:Clone()
+                    s.Looped=false
+                    s.Parent=realHandle
+                    s:Play()
+                    game:GetService("Debris"):AddItem(s,4)
+                end)
+            end
+            local loopSnd=findSoundByPattern(realHandle,{"Loop","Idle","Back","loop","idle","back"})
             if loopSnd and loopSnd:IsA("Sound") then
                 pcall(function()
                     local s=loopSnd:Clone()
                     s.Looped=true
+                    s.Volume=math.max(s.Volume,0.22)
                     s.Parent=realHandle
                     s:Play()
                     S.visualCleanups.loopSound=s
@@ -17719,49 +17981,110 @@ local moduleOk,moduleErr=pcall(function()
             pd.Rods[rodName]=pd.Rods[rodName] or {favorited=false,passive="",skin="Default",secondaryEnchant="none",caught=0,enchant="none"}
             pd.Rods[rodName].skin=skinName
         end
-        local r=rod()
-        if r and r.Name==rodName then
-            task.spawn(function() applyVisualRodSkinToTool(r,skinName,true) end)
+        local r=findRodToolByName(rodName)
+        if r then
+            task.spawn(function() applyVisualRodSkinToTool(r,skinName,false) end)
+        else
+            task.spawn(function() applyVisualBackRod(rodName,skinName) end)
         end
         local savedCnt=0 for _ in pairs(S.savedRodSkins) do savedCnt=savedCnt+1 end
-        skinStatusBox:SetContent(string.format("Active: %s -> [%s]\nSaved: %d rods | 3D Model, VFX, Animations & Custom Reel Bar active!",rodName,skinName,savedCnt))
+        skinStatusBox:SetContent(string.format("Active: %s -> [%s]\nSaved: %d rods | Full 3D Details, VFX, Sounds, Animations & Custom Reel active!",rodName,skinName,savedCnt))
         return true
     end
 
-    -- Hook Equipment Bag's RodSkinsEquipment.UpdateSkins so clicking [Equip] on ANY unlocked skin equips it visually!
-    local function hookRodSkinsEquipment()
-        if not RodSkinsEquipMod or S.origUpdateSkins then return end
-        S.origUpdateSkins=RodSkinsEquipMod.UpdateSkins
-        RodSkinsEquipMod.UpdateSkins=function(self,rodName,...)
-            local res=S.origUpdateSkins(self,rodName,...)
-            if S.unlockRodSkins then
-                task.defer(function()
-                    pcall(function()
-                        local HudCtrl=mobileSupport.requireIsolated(RS.client.legacyControllers.HudController)
-                        local sf=HudCtrl:GetSafeZone().equipment.Container.Rods.Skins.ScrollingFrame
-                        for _,frame in ipairs(sf:GetChildren()) do
-                            if frame:IsA("Frame") and frame:FindFirstChild("Equip") then
-                                local eq=frame.Equip
-                                if not eq:GetAttribute("SN_SkinHooked") then
-                                    eq:SetAttribute("SN_SkinHooked",true)
-                                    eq.Activated:Connect(function()
-                                        if not S.unlockRodSkins then return end
-                                        local skName=frame.Name
-                                        if skName=="Random Skin" then return end
-                                        applySkinToRod(rodName,skName)
-                                        task.delay(0.15,function()
-                                            if S.unlockRodSkins and sf.Parent and sf.Parent.Visible then
-                                                pcall(function() RodSkinsEquipMod:UpdateSkins(rodName) end)
-                                            end
-                                        end)
-                                    end)
-                                end
-                            end
+    -- Hook BOTH RodSkinsEquipment.UpdateSkins AND Equipment Bag's ScrollingFrame directly so clicking [Equip] on ANY unlocked skin injects cleanly WITHOUT rejected server calls!
+    local function wireSkinSlotButton(frame,rodNameFallback)
+        if not (S.unlockRodSkins and frame and frame:IsA("Frame")) then return end
+        local eq=frame:FindFirstChild("Equip")
+        if not (eq and eq:IsA("GuiButton")) then return end
+        if eq:GetAttribute("SN_SkinHooked") then return end
+        eq:SetAttribute("SN_SkinHooked",true)
+        local skName=frame.Name
+        if skName=="Random Skin" then return end
+        -- Resolve rodName from Equipment Bag's Skins.RodName header if needed (e.g. "Great Rod of Oscar Skins")
+        local function getBagRodName()
+            if rodNameFallback and rodNameFallback~="" then return rodNameFallback end
+            local okH,rn=pcall(function()
+                local HudCtrl=require(RS.client.legacyControllers.HudController)
+                local lbl=HudCtrl:GetSafeZone().equipment.Container.Rods.Skins.RodName
+                return tostring(lbl.Text or ""):gsub("%s+Skins$","")
+            end)
+            if okH and rn and rn~="" then return rn end
+            return currentActiveRodName()
+        end
+        local isServerOwned=(skName=="Default") or (S.origRodSkins and S.origRodSkins[skName] and (tonumber(S.origRodSkins[skName].stack) or 0)>0)
+        -- Disable Fisch's server ChangeRodSkin:InvokeServer on unowned skins so it NEVER fails, hangs on "...", or overwrites back to Default!
+        if not isServerOwned and type(getconnections)=="function" then
+            pcall(function()
+                for _,cn in ipairs(getconnections(eq.Activated)) do
+                    if type(cn.Disable)=="function" then pcall(function() cn:Disable() end) end
+                end
+            end)
+        end
+        eq.Activated:Connect(function()
+            if not S.unlockRodSkins then return end
+            local targetRod=getBagRodName()
+            if not targetRod or targetRod=="" then return end
+            applySkinToRod(targetRod,skName)
+            -- Instantly reflect [Equipped] state in Equipment Bag UI
+            pcall(function()
+                local sf=frame.Parent
+                if sf then
+                    for _,sib in ipairs(sf:GetChildren()) do
+                        local sEq=sib:IsA("Frame") and sib:FindFirstChild("Equip")
+                        local sLbl=sEq and sEq:FindFirstChild("Label")
+                        local sSt=sEq and sEq:FindFirstChildOfClass("UIStroke")
+                        if sLbl and sLbl.Text=="[Equipped]" then
+                            sLbl.Text="[Equip]"
+                            sLbl.TextColor3=Color3.fromRGB(161,255,192)
+                            if sSt then sSt.Color=Color3.fromRGB(161,255,192) end
                         end
+                    end
+                end
+                local myLbl=eq:FindFirstChild("Label")
+                local mySt=eq:FindFirstChildOfClass("UIStroke")
+                if myLbl then
+                    myLbl.Text="[Equipped]"
+                    myLbl.TextColor3=Color3.fromRGB(81,81,81)
+                end
+                if mySt then mySt.Color=Color3.fromRGB(81,81,81) end
+            end)
+        end)
+    end
+
+    local function hookRodSkinsEquipment()
+        if RodSkinsEquipMod and not S.origUpdateSkins then
+            S.origUpdateSkins=RodSkinsEquipMod.UpdateSkins
+            RodSkinsEquipMod.UpdateSkins=function(self,rodName,...)
+                local res=S.origUpdateSkins(self,rodName,...)
+                if S.unlockRodSkins then
+                    task.defer(function()
+                        pcall(function()
+                            local HudCtrl=require(RS.client.legacyControllers.HudController)
+                            local sf=HudCtrl:GetSafeZone().equipment.Container.Rods.Skins.ScrollingFrame
+                            for _,frame in ipairs(sf:GetChildren()) do
+                                wireSkinSlotButton(frame,rodName)
+                            end
+                        end)
                     end)
-                end)
+                end
+                return res
             end
-            return res
+        end
+        if not S.bagScrollConn then
+            pcall(function()
+                local HudCtrl=require(RS.client.legacyControllers.HudController)
+                local sf=HudCtrl:GetSafeZone().equipment.Container.Rods.Skins.ScrollingFrame
+                S.bagScrollConn=sf.ChildAdded:Connect(function(ch)
+                    if S.unlockRodSkins then
+                        task.defer(wireSkinSlotButton,ch,nil)
+                    end
+                end)
+                table.insert(S.conns,S.bagScrollConn)
+                for _,frame in ipairs(sf:GetChildren()) do
+                    wireSkinSlotButton(frame,nil)
+                end
+            end)
         end
     end
 
@@ -17795,9 +18118,240 @@ local moduleOk,moduleErr=pcall(function()
         end
     end
 
+    attachToolWatcher=function(ch)
+        if not (ch and ch:IsA("Tool") and ch:FindFirstChild("values")) then return end
+        if S.watchedTools[ch] then return end
+        S.watchedTools[ch]=true
+        local function triggerSkinCastVfx(spawnCF)
+            local vfxF=ch:FindFirstChild("SN_VisualSkinVfx")
+            local visM=ch:FindFirstChild("SN_VisualSkinModel")
+            local spawnedCustom=false
+            local spawnedCount=0
+            if vfxF then
+                local seenCast={}
+                for _,item in ipairs(vfxF:GetDescendants()) do
+                    if spawnedCount<2 and item.Name~="Bobber" and item.Name~="Controller" and (item.Name:lower():find("cast",1,true) or item.Name=="VFX" or item.Name=="Aura") and (item:IsA("Model") or item:IsA("BasePart")) then
+                        local skip=false
+                        for anc in pairs(seenCast) do if item:IsDescendantOf(anc) then skip=true break end end
+                        if not skip then
+                            seenCast[item]=true
+                            spawnedCustom=true
+                            spawnedCount=spawnedCount+1
+                            local castClone=item:Clone()
+                            for _,d in ipairs(castClone:GetDescendants()) do
+                                if d:IsA("BasePart") then d.CanCollide=false d.Anchored=true
+                                elseif d:IsA("ParticleEmitter") then pcall(function() d:AddTag("IgnorePerformance") end) d.Enabled=false
+                                elseif d:IsA("Beam") or d:IsA("Trail") or d:IsA("Light") then pcall(function() d:AddTag("IgnorePerformance") end) d.Enabled=true end
+                            end
+                            if castClone:IsA("BasePart") then
+                                castClone.CanCollide=false castClone.Anchored=true castClone.CFrame=spawnCF
+                            else
+                                castClone:PivotTo(spawnCF)
+                            end
+                            castClone.Parent=workspace
+                            for _,pe in ipairs(castClone:GetDescendants()) do
+                                if pe:IsA("ParticleEmitter") then pcall(function() pe:Emit(16) end) end
+                            end
+                            game:GetService("Debris"):AddItem(castClone,2.75)
+                        end
+                    end
+                end
+            end
+            if not spawnedCustom then
+                pcall(function()
+                    local fxFolder=RS:FindFirstChild("resources") and RS.resources:FindFirstChild("replicated") and RS.resources.replicated:FindFirstChild("fx")
+                    local castPart=mobileSupport.instanceNew("Part")
+                    castPart.Name="SN_UniversalCastVFX"
+                    castPart.Size=Vector3.new(1,1,1)
+                    castPart.Transparency=1
+                    castPart.CanCollide=false
+                    castPart.Anchored=true
+                    castPart.CFrame=spawnCF
+                    local copied=0
+                    if visM then
+                        for _,pe in ipairs(visM:GetDescendants()) do
+                            if pe:IsA("ParticleEmitter") and copied<4 then
+                                local c=pe:Clone()
+                                c:AddTag("IgnorePerformance")
+                                c.Enabled=false
+                                c.Parent=castPart
+                                c:Emit(12)
+                                copied=copied+1
+                            end
+                        end
+                    end
+                    if fxFolder then
+                        for _,fxName in ipairs({"perfectcast","sparkles"}) do
+                            local tmpl=fxFolder:FindFirstChild(fxName)
+                            if tmpl and tmpl:IsA("ParticleEmitter") then
+                                local c=tmpl:Clone()
+                                c:AddTag("IgnorePerformance")
+                                c.Enabled=false
+                                c.Parent=castPart
+                                c:Emit(14)
+                            end
+                        end
+                    end
+                    castPart.Parent=workspace
+                    game:GetService("Debris"):AddItem(castPart,2.5)
+                end)
+            end
+        end
+        local function playFishingSfx(rh,names)
+            local sfxFolder=RS:FindFirstChild("resources") and RS.resources:FindFirstChild("sounds") and RS.resources.sounds:FindFirstChild("sfx") and RS.resources.sounds.sfx:FindFirstChild("fishing")
+            local snd=findSoundByPattern(rh,names)
+            if snd then
+                local tmp=snd:Clone()
+                tmp.Looped=false
+                tmp.Volume=math.max(tmp.Volume,0.22)
+                tmp.Parent=rh
+                pcall(function() tmp:Play() end)
+                game:GetService("Debris"):AddItem(tmp,4)
+                return tmp
+            end
+            if sfxFolder and rh then
+                local tmpl=findSoundByPattern(sfxFolder,names)
+                if tmpl then
+                    local tmp=tmpl:Clone()
+                    tmp.Looped=false
+                    tmp.Parent=rh
+                    pcall(function() tmp:Play() end)
+                    game:GetService("Debris"):AddItem(tmp,3.5)
+                    return tmp
+                end
+            end
+            return nil
+        end
+        local vals=ch:FindFirstChild("values")
+        local stVal=vals and vals:FindFirstChild("state")
+        local lastCastVfxAt=0
+        if stVal and stVal:IsA("IntValue") then
+            local reelSndPlaying
+            local function setIdlePlaying(playing)
+                local tr=S.visualCleanups.idleTrack
+                if not tr then return end
+                pcall(function()
+                    if playing then
+                        if not tr.IsPlaying then tr.Looped=true tr:Play(0.12) end
+                    elseif tr.IsPlaying then
+                        tr:Stop(0.08)
+                    end
+                end)
+            end
+            table.insert(S.conns,stVal:GetPropertyChangedSignal("Value"):Connect(function()
+                if not alive() or not S.active then return end
+                local sv=stVal.Value
+                local rh=ch:FindFirstChild("handle")
+                if sv==4 then
+                    setIdlePlaying(false)
+                    playFishingSfx(rh,{"CastStart","Cast","powering","cast"})
+                elseif sv==5 then
+                    setIdlePlaying(false)
+                    playFishingSfx(rh,{"Cast","throw","cast"})
+                elseif sv==6 then
+                    setIdlePlaying(true)
+                    playFishingSfx(rh,{"splash","Splash"})
+                elseif sv==7 then
+                    setIdlePlaying(true)
+                    playFishingSfx(rh,{"Bite","bite","ding"})
+                elseif sv==8 then
+                    setIdlePlaying(false)
+                    local rSnd=findSoundByPattern(rh,{"ReelingIdle","Reeling","reeling"})
+                    if rSnd and rSnd:IsA("Sound") then
+                        pcall(function()
+                            if reelSndPlaying then reelSndPlaying:Stop() end
+                            local tmp=rSnd:Clone()
+                            tmp.Looped=true
+                            tmp.Volume=math.max(tmp.Volume,0.22)
+                            tmp.Parent=rh
+                            tmp:Play()
+                            reelSndPlaying=tmp
+                        end)
+                    end
+                else
+                    if reelSndPlaying then pcall(function() reelSndPlaying:Stop() reelSndPlaying:Destroy() end) reelSndPlaying=nil end
+                    if sv==3 then setIdlePlaying(true) else setIdlePlaying(false) end
+                    if sv==9 then
+                        playFishingSfx(rh,{"PerfectCatch","Catch","perfectcatch","catch"})
+                    end
+                end
+            end))
+        end
+        table.insert(S.conns,ch.ChildAdded:Connect(function(sub)
+            if sub.Name=="bobber" and sub:IsA("BasePart") then
+                task.spawn(function()
+                    local vfxDone=false
+                    local waterParts={workspace.Terrain}
+                    for _,part in ipairs(CollectionService:GetTagged("PartWater")) do
+                        if part:IsA("BasePart") and part:IsDescendantOf(workspace) then table.insert(waterParts,part) end
+                    end
+                    local waterParams=RaycastParams.new()
+                    waterParams.FilterType=Enum.RaycastFilterType.Include
+                    waterParams.FilterDescendantsInstances=waterParts
+                    waterParams.IgnoreWater=false
+                    local waterDeadline=os.clock()+5
+                    while sub.Parent and ch.Parent and alive() and not vfxDone and os.clock()<waterDeadline do
+                        local hit
+                        pcall(function()
+                            hit=workspace:Raycast(sub.Position+Vector3.new(0,2,0),Vector3.new(0,-5,0),waterParams)
+                        end)
+                        if hit and (hit.Material==Enum.Material.Water or CollectionService:HasTag(hit.Instance,"PartWater")) then
+                            vfxDone=true
+                            if os.clock()-lastCastVfxAt>0.25 then
+                                lastCastVfxAt=os.clock()
+                                task.spawn(triggerSkinCastVfx,CFrame.new(hit.Position+Vector3.new(0,0.04,0))*sub.CFrame.Rotation)
+                            end
+                            break
+                        end
+                        task.wait(0.08)
+                    end
+                    local vfxF=ch:FindFirstChild("SN_VisualSkinVfx")
+                    local bModel
+                    if S.activeBobber and S.activeBobber~="" and AssetsMod then
+                        local okB,res=pcall(function() return AssetsMod.getCloneAsync("bobber",S.activeBobber) end)
+                        if okB and res then bModel=res end
+                    else
+                        local skBob=vfxF and vfxF:FindFirstChild("Bobber")
+                        if skBob then
+                            bModel=skBob:Clone()
+                            for _,c in ipairs(bModel:GetChildren()) do
+                                if c.Name:lower():find("cast",1,true) or c.Name=="Controller" then c:Destroy() end
+                            end
+                        end
+                    end
+                    if not (bModel and sub.Parent) then return end
+                    for _,d in ipairs(sub:GetDescendants()) do
+                        if d:IsA("BasePart") then d.Transparency=1
+                        elseif d:IsA("MeshPart") or d:IsA("SpecialMesh") then pcall(function() d.Transparency=1 end) end
+                    end
+                    sub.Transparency=1
+                    bModel.Name="SN_VisualBobber"
+                    for _,d in ipairs(bModel:GetDescendants()) do
+                        if d:IsA("BasePart") then d.CanCollide=false d.Massless=true d.Anchored=false end
+                    end
+                    bModel:PivotTo(sub.CFrame)
+                    for _,d in ipairs(bModel:GetDescendants()) do
+                        if d:IsA("BasePart") then
+                            local wc=mobileSupport.instanceNew("WeldConstraint")
+                            wc.Part0=sub wc.Part1=d wc.Parent=d
+                        end
+                    end
+                    bModel.Parent=sub
+                    local vfx=bModel:FindFirstChild("VFX")
+                    if vfx and EmitMod then pcall(function() EmitMod.emit(vfx) end) end
+                end)
+            end
+        end))
+    end
+
     -- Auto re-apply saved rod skin whenever a rod tool is equipped OR unequipped (RodBodyModel on back!)
     local function watchCharacterTools(char)
         if not char then return end
+        for _,existingTool in ipairs(char:GetChildren()) do
+            if existingTool:IsA("Tool") and existingTool:FindFirstChild("values") then
+                attachToolWatcher(existingTool)
+            end
+        end
         table.insert(S.conns,char.ChildRemoved:Connect(function(ch)
             if not alive() or not S.active then return end
             if ch:IsA("Tool") and ch:FindFirstChild("values") then
@@ -17826,218 +18380,12 @@ local moduleOk,moduleErr=pcall(function()
                 return
             end
             if ch:IsA("Tool") and ch:FindFirstChild("values") then
+                attachToolWatcher(ch)
                 local saved=S.savedRodSkins[ch.Name]
                 if saved and saved~="" and saved~="Default" and not S.applying then
                     task.delay(0.1,function()
                         if ch.Parent==char and not S.applying then applyVisualRodSkinToTool(ch,saved,false) end
                     end)
-                end
-                -- Watch for cast state & bobber to apply custom visual Bobber + Cast/Throw VFX + Sound SFX!
-                if not S.watchedTools[ch] then
-                    S.watchedTools[ch]=true
-                    local function triggerSkinCastVfx(spawnCF)
-                        local vfxF=ch:FindFirstChild("SN_VisualSkinVfx")
-                        local visM=ch:FindFirstChild("SN_VisualSkinModel")
-                        local spawnedCustom=false
-                        local spawnedCount=0
-                        if vfxF then
-                            local seenCast={}
-                            for _,item in ipairs(vfxF:GetDescendants()) do
-                                if spawnedCount<2 and item.Name~="Bobber" and item.Name~="Controller" and (item.Name:lower():find("cast",1,true) or item.Name=="VFX" or item.Name=="Aura") and (item:IsA("Model") or item:IsA("BasePart")) then
-                                    local skip=false
-                                    for anc in pairs(seenCast) do if item:IsDescendantOf(anc) then skip=true break end end
-                                    if not skip then
-                                        seenCast[item]=true
-                                        spawnedCustom=true
-                                        spawnedCount=spawnedCount+1
-                                        local castClone=item:Clone()
-                                        for _,d in ipairs(castClone:GetDescendants()) do
-                                            if d:IsA("BasePart") then d.CanCollide=false d.Anchored=true
-                                            elseif d:IsA("ParticleEmitter") then pcall(function() d:AddTag("IgnorePerformance") end) d.Enabled=false
-                                            elseif d:IsA("Beam") or d:IsA("Trail") or d:IsA("Light") then pcall(function() d:AddTag("IgnorePerformance") end) d.Enabled=true end
-                                        end
-                                        if castClone:IsA("BasePart") then
-                                            castClone.CanCollide=false castClone.Anchored=true castClone.CFrame=spawnCF
-                                        else
-                                            castClone:PivotTo(spawnCF)
-                                        end
-                                        castClone.Parent=workspace
-                                        for _,pe in ipairs(castClone:GetDescendants()) do
-                                            if pe:IsA("ParticleEmitter") then pcall(function() pe:Emit(16) end) end
-                                        end
-                                        game:GetService("Debris"):AddItem(castClone,2.75)
-                                    end
-                                end
-                            end
-                        end
-                        -- Universal fallback Cast VFX so EVERY rod/skin has a vivid cast burst!
-                        if not spawnedCustom then
-                            pcall(function()
-                                local fxFolder=RS:FindFirstChild("resources") and RS.resources:FindFirstChild("replicated") and RS.resources.replicated:FindFirstChild("fx")
-                                local castPart=mobileSupport.instanceNew("Part")
-                                castPart.Name="SN_UniversalCastVFX"
-                                castPart.Size=Vector3.new(1,1,1)
-                                castPart.Transparency=1
-                                castPart.CanCollide=false
-                                castPart.Anchored=true
-                                castPart.CFrame=spawnCF
-                                local copied=0
-                                if visM then
-                                    for _,pe in ipairs(visM:GetDescendants()) do
-                                        if pe:IsA("ParticleEmitter") and copied<4 then
-                                            local c=pe:Clone()
-                                            c:AddTag("IgnorePerformance")
-                                            c.Enabled=false
-                                            c.Parent=castPart
-                                            c:Emit(12)
-                                            copied=copied+1
-                                        end
-                                    end
-                                end
-                                if fxFolder then
-                                    for _,fxName in ipairs({"perfectcast","sparkles"}) do
-                                        local tmpl=fxFolder:FindFirstChild(fxName)
-                                        if tmpl and tmpl:IsA("ParticleEmitter") then
-                                            local c=tmpl:Clone()
-                                            c:AddTag("IgnorePerformance")
-                                            c.Enabled=false
-                                            c.Parent=castPart
-                                            c:Emit(14)
-                                        end
-                                    end
-                                end
-                                castPart.Parent=workspace
-                                game:GetService("Debris"):AddItem(castPart,2.5)
-                            end)
-                        end
-                    end
-                    local function playFishingSfx(rh,names)
-                        local sfxFolder=RS:FindFirstChild("resources") and RS.resources:FindFirstChild("sounds") and RS.resources.sounds:FindFirstChild("sfx") and RS.resources.sounds.sfx:FindFirstChild("fishing")
-                        for _,nm in ipairs(names) do
-                            local snd=rh and rh:FindFirstChild(nm)
-                            if snd and snd:IsA("Sound") then pcall(function() snd:Play() end) return snd end
-                        end
-                        if sfxFolder then
-                            for _,nm in ipairs(names) do
-                                local tmpl=sfxFolder:FindFirstChild(string.lower(nm))
-                                if tmpl and tmpl:IsA("Sound") and rh then
-                                    local tmp=tmpl:Clone()
-                                    tmp.Parent=rh
-                                    pcall(function() tmp:Play() end)
-                                    game:GetService("Debris"):AddItem(tmp,3)
-                                    return tmp
-                                end
-                            end
-                        end
-                        return nil
-                    end
-                    local vals=ch:FindFirstChild("values")
-                    local stVal=vals and vals:FindFirstChild("state")
-                    local lastCastVfxAt=0
-                    if stVal and stVal:IsA("IntValue") then
-                        local reelSndPlaying
-                        local idleTrack=S.visualCleanups.idleTrack
-                        local function setIdlePlaying(playing)
-                            local tr=S.visualCleanups.idleTrack
-                            if not tr then return end
-                            pcall(function()
-                                if playing then
-                                    if not tr.IsPlaying then tr.Looped=true tr:Play(0.12) end
-                                elseif tr.IsPlaying then
-                                    tr:Stop(0.08)
-                                end
-                            end)
-                        end
-                        table.insert(S.conns,stVal:GetPropertyChangedSignal("Value"):Connect(function()
-                            if not alive() or not S.active then return end
-                            local sv=stVal.Value
-                            local rh=ch:FindFirstChild("handle")
-                            if sv==4 or sv==5 then
-                                setIdlePlaying(false)
-                                playFishingSfx(rh,{"Cast","CastStart","cast","powering"})
-                            elseif sv==8 then
-                                setIdlePlaying(false)
-                                local rSnd=rh and (rh:FindFirstChild("ReelingIdle") or rh:FindFirstChild("reeling"))
-                                if rSnd and rSnd:IsA("Sound") then
-                                    pcall(function() rSnd.Looped=true rSnd:Play() reelSndPlaying=rSnd end)
-                                end
-                            else
-                                if reelSndPlaying then pcall(function() reelSndPlaying:Stop() end) reelSndPlaying=nil end
-                                if sv==3 or sv==6 or sv==7 then setIdlePlaying(true) else setIdlePlaying(false) end
-                                if sv==9 then
-                                    playFishingSfx(rh,{"PerfectCatch","Catch","perfectcatch","catch"})
-                                end
-                            end
-                        end))
-                    end
-                    table.insert(S.conns,ch.ChildAdded:Connect(function(sub)
-                        if sub.Name=="bobber" and sub:IsA("BasePart") then
-                            task.spawn(function()
-                                -- Wait for the actual bobber/water contact. A cast-state burst
-                                -- on the avatar duplicated the effect and caused heavy frames.
-                                local vfxDone=false
-                                local waterParts={workspace.Terrain}
-                                for _,part in ipairs(CollectionService:GetTagged("PartWater")) do
-                                    if part:IsA("BasePart") and part:IsDescendantOf(workspace) then table.insert(waterParts,part) end
-                                end
-                                local waterParams=RaycastParams.new()
-                                waterParams.FilterType=Enum.RaycastFilterType.Include
-                                waterParams.FilterDescendantsInstances=waterParts
-                                waterParams.IgnoreWater=false
-                                local waterDeadline=os.clock()+5
-                                while sub.Parent and ch.Parent and alive() and not vfxDone and os.clock()<waterDeadline do
-                                    local hit
-                                    pcall(function()
-                                        hit=workspace:Raycast(sub.Position+Vector3.new(0,2,0),Vector3.new(0,-5,0),waterParams)
-                                    end)
-                                    if hit and (hit.Material==Enum.Material.Water or CollectionService:HasTag(hit.Instance,"PartWater")) then
-                                        vfxDone=true
-                                        if os.clock()-lastCastVfxAt>0.25 then
-                                            lastCastVfxAt=os.clock()
-                                            task.spawn(triggerSkinCastVfx,CFrame.new(hit.Position+Vector3.new(0,0.04,0))*sub.CFrame.Rotation)
-                                        end
-                                        break
-                                    end
-                                    task.wait(0.08)
-                                end
-                                -- Apply custom Bobber or skin's Vfx.Bobber (excluding *Cast* child so it doesn't stick to bobber)
-                                local vfxF=ch:FindFirstChild("SN_VisualSkinVfx")
-                                local bModel
-                                if S.activeBobber and S.activeBobber~="" and AssetsMod then
-                                    local okB,res=pcall(function() return AssetsMod.getCloneAsync("bobber",S.activeBobber) end)
-                                    if okB and res then bModel=res end
-                                else
-                                    local skBob=vfxF and vfxF:FindFirstChild("Bobber")
-                                    if skBob then
-                                        bModel=skBob:Clone()
-                                        for _,c in ipairs(bModel:GetChildren()) do
-                                            if c.Name:lower():find("cast",1,true) or c.Name=="Controller" then c:Destroy() end
-                                        end
-                                    end
-                                end
-                                if not (bModel and sub.Parent) then return end
-                                for _,d in ipairs(sub:GetDescendants()) do
-                                    if d:IsA("BasePart") then d.Transparency=1
-                                    elseif d:IsA("MeshPart") or d:IsA("SpecialMesh") then pcall(function() d.Transparency=1 end) end
-                                end
-                                sub.Transparency=1
-                                bModel.Name="SN_VisualBobber"
-                                for _,d in ipairs(bModel:GetDescendants()) do
-                                    if d:IsA("BasePart") then d.CanCollide=false d.Massless=true d.Anchored=false end
-                                end
-                                bModel:PivotTo(sub.CFrame)
-                                for _,d in ipairs(bModel:GetDescendants()) do
-                                    if d:IsA("BasePart") then
-                                        local wc=mobileSupport.instanceNew("WeldConstraint")
-                                        wc.Part0=sub wc.Part1=d wc.Parent=d
-                                    end
-                                end
-                                bModel.Parent=sub
-                                local vfx=bModel:FindFirstChild("VFX")
-                                if vfx and EmitMod then pcall(function() EmitMod.emit(vfx) end) end
-                            end)
-                        end
-                    end))
                 end
             end
         end))
