@@ -4526,7 +4526,10 @@ local function activatePrompt(prompt)
     local holdSec=math.max(0.14,(tonumber(prompt.HoldDuration) or 0)+0.12)
     local keyCode=prompt.KeyboardKeyCode or Enum.KeyCode.E
     local beforeEvAt=lastServerPromptArgs and lastServerPromptArgs.at or 0
+    local triggered=false
+    local triggerConnection=prompt.Triggered:Connect(function() triggered=true end)
     local function didTriggerOpen()
+        if triggered or not prompt.Enabled then return true end
         if lastServerPromptArgs and (lastServerPromptArgs.at or 0)>beforeEvAt then return true end
         local ov=player.PlayerGui and player.PlayerGui:FindFirstChild("over")
         if ov and ov:FindFirstChild("prompt") then return true end
@@ -4564,6 +4567,7 @@ local function activatePrompt(prompt)
         task.wait(0.2)
     end
     if previousCamera and camera and camera==workspace.CurrentCamera then camera.CFrame=previousCamera end
+    triggerConnection:Disconnect()
     return true
 end
 
@@ -6417,6 +6421,9 @@ automationCard:CreateDropdown({Name="Auto Fishing Mode",Options={"Normal (Classi
     setStatus("Auto Fishing Mode: "..(isFast and "Fast (Kilat Pure Rod)" or "Normal"))
 end})
 local autoFishingToggle=automationCard:CreateToggle({Name="Auto Fishing",Default=false,Flag="AutoFishing",Callback=function(on,active)
+    if on and not active() then return end
+    RB.fishingRunSerial=(RB.fishingRunSerial or 0)+1
+    local fishingRunSerial=RB.fishingRunSerial
     if not on then
         castMonitorSerial+=1
         RB.directCast=nil
@@ -6448,6 +6455,7 @@ local autoFishingToggle=automationCard:CreateToggle({Name="Auto Fishing",Default
             if spearRunning or getgenv().SNHubHarpoonRunning==true then break end
             task.wait(0.2)
         end
+        if RB.fishingRunSerial~=fishingRunSerial then return end
         if type(getgenv().SNHubFastFishStop)=="function" then pcall(getgenv().SNHubFastFishStop) end
         if alive() then
             getgenv().SNHubAutoFishStatus:SetText("Auto Fishing: OFF — stopped")
@@ -6552,7 +6560,7 @@ local autoFishingToggle=automationCard:CreateToggle({Name="Auto Fishing",Default
             local gained=pendingResultAt>0 and caughtCount()-cycleCatchBefore or 0
             if pendingResultAt>0 and (gained>0 or os.clock()>=pendingResultAt) then
                 if gained>0 then
-                    notifyAutoFishCatch(cycleFishInventoryBefore)
+                    task.defer(notifyAutoFishCatch,cycleFishInventoryBefore)
                     abortedCycles=0
                     -- No client cooldown after a server-confirmed catch. Native readiness
                     -- (idle rod, no bobber and no equip operation) still gates the next cast.
@@ -6599,10 +6607,11 @@ local autoFishingToggle=automationCard:CreateToggle({Name="Auto Fishing",Default
             local pguiNow = player:FindFirstChildOfClass("PlayerGui")
             local reelClosing = pguiNow and pguiNow:FindFirstChild("reel") ~= nil
             if state == 3 and not castBusy and pendingResultAt==0 and (not reelClosing or RB.pendingRecatchAt~=nil) and not player:GetAttribute("RodEquipInProgress") and os.clock()>=castRetryAt and not r:FindFirstChild("bobber") then
-                local invApi=getgenv().SNHubInventory
-                local inventoryBefore=(invApi and type(invApi.FastDelta)=="function") and invApi.FastDelta() or nil
                 local castAccepted,detail=tryCast()
-                if castAccepted then cycleFishInventoryBefore=inventoryBefore end
+                if castAccepted then
+                    local invApi=getgenv().SNHubInventory
+                    cycleFishInventoryBefore=(invApi and type(invApi.FastDelta)=="function") and invApi.FastDelta() or nil
+                end
                 if detail and rejectedCasts>0 then setStatus(detail) end
                 loopStepDelay=0.05
             elseif state == 6 then
@@ -6640,6 +6649,7 @@ local autoFishingToggle=automationCard:CreateToggle({Name="Auto Fishing",Default
             task.wait(loopStepDelay)
         end
     end
+    if RB.fishingRunSerial~=fishingRunSerial then return end
     if alive() then
         local reason="control stopped"
         getgenv().SNHubAutoFishStatus:SetText("Auto Fishing: OFF — "..reason)
@@ -6849,19 +6859,210 @@ sellTab:CreateToggle({Name="Show Trade Value (Estimasi C$)",Default=false,Flag="
 end})
 end
 
-local function groundUnder(pos,char,minY)
-    local params=RaycastParams.new()
-    params.FilterType=Enum.RaycastFilterType.Exclude
-    params.FilterDescendantsInstances={char}
-    params.IgnoreWater=true
-    local offsets={Vector3.zero,Vector3.new(40,0,0),Vector3.new(-40,0,0),Vector3.new(0,0,40),Vector3.new(0,0,-40)}
-    for _,offset in ipairs(offsets) do
-        local point=pos+offset
-        local hit=workspace:Raycast(point+Vector3.new(0,120,0),Vector3.new(0,-500,0),params)
-        if hit and hit.Position.Y >= minY then return hit.Position end
+mobileSupport.navigation=(function()
+    local N={}
+    function N.excluded(extra)
+        local out={}
+        for _,p in ipairs(game:GetService("Players"):GetPlayers()) do if p.Character then table.insert(out,p.Character) end end
+        for _,v in ipairs(workspace:GetChildren()) do
+            if v.Name=="zones" or v.Name:match("^SN_") or v.Name:match("^SNHub") then table.insert(out,v) end
+        end
+        local world=workspace:FindFirstChild("world")
+        if world and world:FindFirstChild("npcs") then table.insert(out,world.npcs) end
+        local active=workspace:FindFirstChild("active")
+        if active and active:FindFirstChild("boats") then table.insert(out,active.boats) end
+        for _,v in ipairs(extra or {}) do if typeof(v)=="Instance" then table.insert(out,v) end end
+        return out
     end
-    return nil
+    function N.params(extra,ignoreWater)
+        local p=RaycastParams.new()
+        p.FilterType=Enum.RaycastFilterType.Exclude
+        p.FilterDescendantsInstances=N.excluded(extra)
+        p.IgnoreWater=ignoreWater==true
+        p.RespectCanCollide=true
+        return p
+    end
+    function N.unsafe(hit)
+        if not hit then return true end
+        local v=hit.Instance
+        if hit.Material==Enum.Material.Water or CollectionService:HasTag(v,"PartWater") then return true end
+        for _,tag in ipairs({"VolcanicLava","FreezingWater","ToxicWater","KillPart","DangerPart"}) do if v:HasTag(tag) then return true end end
+        if (tonumber(v:GetAttribute("TouchDamage")) or 0)>0 then return true end
+        local text=string.lower(v.Name.." "..tostring(hit.Material))
+        for _,word in ipairs({"lava","magma","toxic","killbrick","deathplane"}) do if text:find(word,1,true) then return true end end
+        return false
+    end
+    function N.rootHeight()
+        local c=player.Character
+        local h=c and c:FindFirstChildOfClass("Humanoid")
+        local r=c and c:FindFirstChild("HumanoidRootPart")
+        if not (h and r) then return 3 end
+        return math.max(2.8,h.HipHeight+r.Size.Y/2+(h.RigType==Enum.HumanoidRigType.R6 and 2 or 0))+0.1
+    end
+    function N.clearStandingSpace(floor,params)
+        -- Ray geometry, not mesh bounding boxes: a cavern mesh can enclose an empty room.
+        for _,x in ipairs({-0.9,0,0.9}) do for _,z in ipairs({-0.7,0,0.7}) do
+            local foot=floor+Vector3.new(x,0.18,z)
+            if workspace:Raycast(foot,Vector3.new(0,5.6,0),params) then return false end
+            local support=workspace:Raycast(foot+Vector3.new(0,0.5,0),Vector3.new(0,-1.5,0),params)
+            if N.unsafe(support) or support.Normal.Y<0.68 or math.abs(support.Position.Y-floor.Y)>0.65 then return false end
+        end end
+        for _,y in ipairs({1.1,2.8,4.7}) do
+            if workspace:Raycast(floor+Vector3.new(-1,y,0),Vector3.new(2,0,0),params) then return false end
+            if workspace:Raycast(floor+Vector3.new(0,y,-0.8),Vector3.new(0,0,1.6),params) then return false end
+        end
+        return true
+    end
+    function N.findDryFloor(pos,options)
+        options=options or {}
+        if typeof(pos)~="Vector3" then return nil end
+        local params=N.params(options.exclude,false)
+        local best,score=nil,math.huge
+        local radius=tonumber(options.radius) or 16
+        for _,rad in ipairs({0,4,8,radius}) do
+            local count=rad==0 and 1 or 12
+            for i=0,count-1 do
+                local angle=i*2*math.pi/count
+                local point=pos+Vector3.new(math.cos(angle)*rad,0,math.sin(angle)*rad)
+                for _,height in ipairs({2,8}) do
+                    local hit=workspace:Raycast(point+Vector3.new(0,height,0),Vector3.new(0,-height-(options.drop or 32),0),params)
+                    if hit and not N.unsafe(hit) and hit.Normal.Y>=0.68 and hit.Position.Y>=(options.minY or pos.Y-32) and hit.Position.Y<=pos.Y+3 then
+                        local s=rad+math.abs(hit.Position.Y-(pos.Y-N.rootHeight()))*1.5
+                        if s<score and N.clearStandingSpace(hit.Position,params) then best,score=hit.Position,s end
+                    end
+                end
+            end
+            if best and rad>=4 then break end
+        end
+        return best
+    end
+    function N.moveRoot(stand,look)
+        local c=player.Character
+        local h=c and c:FindFirstChildOfClass("Humanoid")
+        local r=c and c:FindFirstChild("HumanoidRootPart")
+        if not (h and r) or h.Health<=0 then return false,"Character unavailable" end
+        if h.SeatPart then h.Sit=false task.wait(0.15) end
+        if h.SeatPart then return false,"Leave the vehicle before teleporting" end
+        local facing=look and Vector3.new(look.X-stand.X,0,look.Z-stand.Z)
+        local cf=facing and facing.Magnitude>0.01 and CFrame.lookAt(stand,stand+facing) or CFrame.new(stand)*r.CFrame.Rotation
+        c:PivotTo(cf*r.CFrame:ToObjectSpace(c:GetPivot()))
+        r.Anchored=false
+        r.AssemblyLinearVelocity=Vector3.zero
+        r.AssemblyAngularVelocity=Vector3.zero
+        h.PlatformStand=false
+        lastZoneMove=os.clock()
+        return true
+    end
+    function N.containsXZ(zone,point,padding)
+        local p=zone.CFrame:PointToObjectSpace(Vector3.new(point.X,zone.Position.Y,point.Z))
+        return math.abs(p.X)<=zone.Size.X/2+(padding or 0.1) and math.abs(p.Z)<=zone.Size.Z/2+(padding or 0.1)
+    end
+    function N.nativeFishingSurface(zone)
+        local zones=workspace:FindFirstChild("zones")
+        return zones and zone.Size.Y<=2 and zone:HasTag("NoRoaming") and zone:IsDescendantOf(zones)
+    end
+    function N.waterSurface(zone,x,z)
+        if not (zone and zone:IsA("BasePart") and zone:IsDescendantOf(workspace)) then return nil,false end
+        local half=math.abs(zone.CFrame.RightVector.Y)*zone.Size.X/2+math.abs(zone.CFrame.UpVector.Y)*zone.Size.Y/2+math.abs(zone.CFrame.LookVector.Y)*zone.Size.Z/2
+        local top=zone.Position.Y+half
+        if N.nativeFishingSurface(zone) and N.containsXZ(zone,Vector3.new(x,top,z)) then
+            local params=RaycastParams.new()
+            params.FilterType=Enum.RaycastFilterType.Include
+            params.FilterDescendantsInstances={zone}
+            local hit=workspace:Raycast(Vector3.new(x,top+2,z),Vector3.new(0,-half*2-4,0),params)
+            if hit then return hit.Position,true,"native fishing surface" end
+        end
+        local includes={workspace.Terrain}
+        for _,tag in ipairs({"PartWater","VolcanicLava","FreezingWater","ToxicWater"}) do
+            for _,part in ipairs(CollectionService:GetTagged(tag)) do
+                if part:IsA("BasePart") and part:IsDescendantOf(workspace) then table.insert(includes,part) end
+            end
+        end
+        local params=RaycastParams.new()
+        params.FilterType=Enum.RaycastFilterType.Include
+        params.FilterDescendantsInstances=includes
+        params.IgnoreWater=false
+        for _,height in ipairs({3,12}) do
+            local hit=workspace:Raycast(Vector3.new(x,top+height,z),Vector3.new(0,-math.min(half*2+height+30,240),0),params)
+            if hit and (hit.Material==Enum.Material.Water or hit.Instance:HasTag("PartWater") or hit.Instance:HasTag("VolcanicLava") or hit.Instance:HasTag("FreezingWater") or hit.Instance:HasTag("ToxicWater")) then
+                local localPoint=zone.CFrame:PointToObjectSpace(hit.Position)
+                if math.abs(localPoint.Y)<=zone.Size.Y/2+3 then
+                    local hazard=hit.Instance:HasTag("VolcanicLava") or hit.Instance:HasTag("FreezingWater") or hit.Instance:HasTag("ToxicWater")
+                    return hit.Position,true,hazard and "hazardous fishing surface" or "water"
+                end
+            end
+        end
+        return nil,false
+    end
+    function N.findBank(zone,line,staging)
+        if not (zone and zone:IsA("BasePart")) then return nil,nil end
+        line=math.clamp(tonumber(line) or 50,1,1000)
+        local water={}
+        for _,x in ipairs({0,-0.35,0.35}) do for _,z in ipairs({0,-0.35,0.35}) do
+            local p=zone.CFrame:PointToWorldSpace(Vector3.new(zone.Size.X*x,0,zone.Size.Z*z))
+            local w,real,kind=N.waterSurface(zone,p.X,p.Z)
+            if w and real then table.insert(water,{pos=w,kind=kind}) end
+        end end
+        if #water==0 and staging and zone.Size.Y<=24 then
+            -- A native thin fishing volume may stream before its Terrain water.
+            -- Its upper bound is used only to find an elevated dry staging floor.
+            for _,x in ipairs({0,-0.35,0.35}) do for _,z in ipairs({0,-0.35,0.35}) do
+                local p=zone.CFrame:PointToWorldSpace(Vector3.new(zone.Size.X*x,zone.Size.Y/2,zone.Size.Z*z))
+                table.insert(water,{pos=p,kind="staging only"})
+            end end
+        end
+        if #water==0 then return nil,nil end
+        local params=N.params({zone},false)
+        local los=N.params({zone},true)
+        local wy=water[1].pos.Y
+        local margin=N.nativeFishingSurface(zone) and -2 or (water[1].kind=="hazardous fishing surface" and 3.5 or 0.6)
+        local base=math.max(6,math.min(math.min(zone.Size.X,zone.Size.Z)/2,240))
+        local bestStand,bestWater,bestScore=nil,nil,math.huge
+        for _,fraction in ipairs({0.35,0.65,0.92,1.08,1.22}) do
+            local radius=math.clamp(base*fraction,5,280)
+            for i=0,15 do
+                local angle=i*math.pi/8
+                local point=Vector3.new(zone.Position.X+math.cos(angle)*radius,wy,zone.Position.Z+math.sin(angle)*radius)
+                for _,height in ipairs({4,12,24}) do
+                    local hit=workspace:Raycast(point+Vector3.new(0,height,0),Vector3.new(0,-height-5,0),params)
+                    if hit and not N.unsafe(hit) and hit.Normal.Y>=0.68 and hit.Position.Y<=wy+20 and hit.Position.Y>=wy+margin then
+                        local stand=hit.Position+Vector3.new(0,N.rootHeight(),0)
+                        local targets=table.clone(water)
+                        local towards=Vector3.new(zone.Position.X-stand.X,0,zone.Position.Z-stand.Z)
+                        if towards.Magnitude>0.1 then
+                            towards=towards.Unit
+                            for _,distance in ipairs({8,14,22,32}) do
+                                if distance<line*0.8 then
+                                    local probe=stand+towards*distance
+                                    if N.containsXZ(zone,probe) then
+                                        local w,real,kind=N.waterSurface(zone,probe.X,probe.Z)
+                                        if w and real then table.insert(targets,{pos=w,kind=kind}) end
+                                    end
+                                end
+                            end
+                        end
+                        for _,entry in ipairs(targets) do
+                            local dist=(stand-entry.pos).Magnitude
+                            if dist<=line*0.88 and dist>=3 and not workspace:Raycast(stand,entry.pos+Vector3.new(0,0.6,0)-stand,los) then
+                                local score=dist+math.abs(hit.Position.Y-wy)*2
+                                if score<bestScore and N.clearStandingSpace(hit.Position,params) then bestStand,bestWater,bestScore=stand,entry.pos,score end
+                            end
+                        end
+                    end
+                end
+            end
+            if bestStand then break end
+        end
+        return bestStand,bestWater
+    end
+    return N
+end)()
+getgenv().SNHubNavigation=mobileSupport.navigation
+
+local function groundUnder(pos,char,minY)
+    return mobileSupport.navigation.findDryFloor(pos,{minY=minY or pos.Y-32,radius=16,drop=40})
 end
+
 local function teleportTo(pos,minY)
     local c=player.Character
     local h=c and c:FindFirstChildOfClass("Humanoid")
@@ -6873,12 +7074,11 @@ local function teleportTo(pos,minY)
         if h.SeatPart then return false,"stand up from seat first" end
     end
     safeRequestStream(pos, 0.35)
-    local floor=groundUnder(pos,c,minY or 110)
+    local floor=groundUnder(pos,c,minY or (pos.Y<50 and pos.Y-32 or 110))
     if not floor then return false,"destination ground is not loaded yet" end
     lastPlace=root.Position
-    c:PivotTo(CFrame.new(floor+Vector3.new(0,3,0)))
-    root.AssemblyLinearVelocity=Vector3.zero
-    root.AssemblyAngularVelocity=Vector3.zero
+    local moved,why=mobileSupport.navigation.moveRoot(floor+Vector3.new(0,mobileSupport.navigation.rootHeight(),0))
+    if not moved then return false,why end
     setStatus("teleport succeeded")
     return true
 end
@@ -6888,11 +7088,10 @@ local function approachShop(model,handle,prompt)
     local h=c and c:FindFirstChildOfClass("Humanoid")
     if not (root and root:IsA("BasePart") and h) or h.Health<=0 then return false,"character is not ready" end
     if h.SeatPart then h.Sit=false task.wait(0.25) end
-    local point=handle.Position
-    if model:IsA("Model") then
-        local okP,piv=pcall(function() return model:GetPivot().Position end)
-        if okP and typeof(piv)=="Vector3" then point=piv end
-    end
+    local parent=prompt and prompt.Parent
+    local point=parent and parent:IsA("Attachment") and parent.WorldPosition
+        or parent and parent:IsA("BasePart") and parent.Position
+        or parent and parent:IsA("Model") and parent:GetPivot().Position or handle.Position
     safeRequestStream(point, 0.35)
     local maxD=math.max(8,tonumber(prompt and prompt.MaxActivationDistance) or 9.5)
     local params=RaycastParams.new()
@@ -6900,30 +7099,22 @@ local function approachShop(model,handle,prompt)
     params.FilterDescendantsInstances={c,model}
     params.IgnoreWater=true
     local floor
-    local offsets={}
-    for _,rad in ipairs({2.5,4.0,5.5,7.0}) do
-        for i=0,7 do
-            local ang=i*(math.pi/4)
-            table.insert(offsets,Vector3.new(math.cos(ang)*rad,0,math.sin(ang)*rad))
+    local cf=model:IsA("Model") and model:GetPivot() or handle.CFrame
+    for _,offset in ipairs({cf.LookVector*3.5,cf.RightVector*3.5,-cf.RightVector*3.5,-cf.LookVector*3.5,Vector3.zero}) do
+        local candidate=mobileSupport.navigation.findDryFloor(point+offset,{exclude={model},radius=2,drop=18,minY=point.Y-18})
+        if candidate then
+            local stand=candidate+Vector3.new(0,mobileSupport.navigation.rootHeight(),0)
+            local horizontal=Vector3.new(stand.X-point.X,0,stand.Z-point.Z).Magnitude
+            if (horizontal>=2.2 or math.abs(stand.Y-point.Y)>5) and (stand-point).Magnitude<=maxD-0.05 then floor=candidate break end
         end
     end
-    for _,offset in ipairs(offsets) do
-        local hit=workspace:Raycast(point+offset+Vector3.new(0,7,0),Vector3.new(0,-24,0),params)
-        if hit then
-            local landing=hit.Position+Vector3.new(0,3,0)
-            if (landing-point).Magnitude<=maxD-0.4 then floor=landing break end
-        end
-    end
-    if not floor then
-        -- Cave / tight volcano ledge fallback: stand cleanly right beside the interactable within activation distance
-        floor=point+Vector3.new(0,2.6,0)
-    end
+    if not floor then return false,"No clear dry floor within NPC interaction range" end
+    local stand=floor+Vector3.new(0,mobileSupport.navigation.rootHeight(),0)
+    if (stand-point).Magnitude>maxD-0.05 then return false,"NPC is outside verified interaction range" end
     lastPlace=root.Position
-    c:PivotTo(CFrame.lookAt(floor,Vector3.new(point.X,floor.Y,point.Z)))
-    root.AssemblyLinearVelocity=Vector3.zero
-    root.AssemblyAngularVelocity=Vector3.zero
-    return true
+    return mobileSupport.navigation.moveRoot(stand,point)
 end
+
 local SELLER_EXACT_COORDS={
     ["Clearcast Totem"]=Vector3.new(701.5,250.7,304.1),
     ["Meteor Totem"]=Vector3.new(-1946.2,272.9,232.1),
@@ -9743,6 +9934,11 @@ local function questNpc(data,raw)
         end
         local named=npcs and npcs:FindFirstChild(tag,true)
         if named then return named end
+        for _,candidate in ipairs(npcs and npcs:GetDescendants() or {}) do
+            if candidate:IsA("Model") and candidate:FindFirstChildWhichIsA("ProximityPrompt",true)
+                and (candidate:GetAttribute("Nav/Tag")==tag or candidate:GetAttribute("NpcType")==tag or candidate:GetAttribute("UID")==tag
+                    or candidate.Name:lower():gsub("[^%w]","")==tostring(tag):lower():gsub("[^%w]","")) then return candidate end
+        end
     end
     local location=raw and raw.Location
     if not location then
@@ -12420,7 +12616,7 @@ end)();
                 table.insert(out,{name="Flippers",mode="Oxygen",optional=true})
             end
         end
-        if low:find("northern",1,true) or low:find("glacial",1,true) or low:find("cryogenic",1,true) or low:find("frigid",1,true) or low:find("summit",1,true) or low:find("snow",1,true) or low:find("boreal",1,true) or low:find("overgrowth",1,true) or low:find("avalanche",1,true) or low:find("frozen furnace",1,true) then
+        if low:find("challenger",1,true) or low:find("northern",1,true) or low:find("glacial",1,true) or low:find("cryogenic",1,true) or low:find("frigid",1,true) or low:find("summit",1,true) or low:find("snow",1,true) or low:find("boreal",1,true) or low:find("overgrowth",1,true) or low:find("avalanche",1,true) or low:find("frozen furnace",1,true) then
             table.insert(out,{name="Winter Cloak",mode="Cold"})
             table.insert(out,{name="Advanced Oxygen Tank",fallback="Basic Oxygen Tank",mode="Oxygen",optional=true})
         end
@@ -12429,19 +12625,21 @@ end)();
         elseif low:find("scoria",1,true) or low:find("volcano",1,true) or low:find("volcanic",1,true) or low:find("lava",1,true) then
             table.insert(out,{name="Scoria Armor",mode="Heat"})
         end
-        if low:find("toxic",1,true) or low:find("plague",1,true) or low:find("living garden",1,true) or low:find("nectar",1,true) or low:find("verdant",1,true) or low:find("bee",1,true) or low:find("honey",1,true) or low:find("hive",1,true) or low:find("rotbloom",1,true) or low:find("garden",1,true) then
+        if low:find("toxic",1,true) or low:find("plague",1,true) or low:find("living garden",1,true) or low:find("nectar",1,true) or low:find("verdant",1,true) or low:find("bee",1,true) or low:find("honey",1,true) or low:find("hive",1,true) or low:find("rotbloom",1,true) or (low:find("garden",1,true) and not low:find("carrot",1,true)) then
             table.insert(out,{name="Gas Mask",mode="Toxic"})
         end
         return out
     end
     function P.EnsureGear(loc,active)
+        local trial=getgenv().SNHubMarianaTrials
+        local bootstrap=getgenv().SNHubMarianaTrialBootstrap==true and trial and trial.busy==true and string.lower(tostring(loc)):find("volcanic vents",1,true)~=nil
         if not P.autoGear then
             local heat=P.HeatSafetyState(loc)
-            return not heat.hot or heat.protected,"Heat protection must be equipped before entering "..tostring(loc)
+            return bootstrap or not heat.hot or heat.protected,"Heat protection must be equipped before entering "..tostring(loc)
         end
         for _,need in ipairs(P.RequiredGear(loc)) do
             local chosen=need.name
-            if need.mode=="Heat" and P.HeatSafetyState(loc).protected then continue end
+            if need.mode=="Heat" and (bootstrap or P.HeatSafetyState(loc).protected) then continue end
             local haveMain=P.Count(need.name)>0
             local haveFb=need.fallback and P.Count(need.fallback)>0 or false
             if not haveMain and not haveFb then
@@ -12472,7 +12670,7 @@ end)();
             end
         end
         local heat=P.HeatSafetyState(loc)
-        if heat.hot and not heat.protected then return false,"Heat suit was not confirmed equipped; entry cancelled" end
+        if heat.hot and not heat.protected and not bootstrap then return false,"Heat suit was not confirmed equipped; entry cancelled" end
         return true
     end
     local SPEAR_ONLY_FISH={
@@ -12957,6 +13155,7 @@ end)();
         c:PivotTo(targetRoot*root.CFrame:ToObjectSpace(c:GetPivot()))
         root.AssemblyLinearVelocity=Vector3.zero
         root.AssemblyAngularVelocity=Vector3.zero
+        lastZoneMove=os.clock()
         getgenv().SNHubForceWaterTarget=nil
         getgenv().SNHubNeedsAnchorCast=false
         player:SetAttribute("SNXPFarmPosition",point)
@@ -12983,6 +13182,29 @@ end)();
                 if (blocked[region.loc] or 0)<=os.clock() then
                     P.Stop()
                     if autoFishingToggle:Get() then autoFishingToggle:Set(false) end
+                    local oldRod=rod()
+                    local oldValues=oldRod and oldRod:FindFirstChild("values")
+                    if oldRod and (oldRod:FindFirstChild("bobber") or (oldValues and oldValues.state.Value~=3)) then
+                        local reset=net:FindFirstChild("RE/FishingRod/Reset")
+                        if reset then reset:FireServer() end
+                        local resetDeadline=os.clock()+2.5
+                        repeat task.wait(0.05) until not continuing(active) or not oldRod.Parent or (oldValues and oldValues.state.Value==3 and not oldRod:FindFirstChild("bobber")) or os.clock()>=resetDeadline
+                        if continuing(active) and oldRod.Parent and (oldRod:FindFirstChild("bobber") or (oldValues and oldValues.state.Value~=3)) then
+                            local c=player.Character
+                            local h=c and c:FindFirstChildOfClass("Humanoid")
+                            if h then
+                                h:UnequipTools()
+                                task.wait(0.2)
+                                if continuing(active) and oldRod.Parent then h:EquipTool(oldRod) end
+                            end
+                            resetDeadline=os.clock()+2
+                            repeat task.wait(0.05) until not continuing(active) or not oldRod.Parent or (oldValues and oldValues.state.Value==3 and not oldRod:FindFirstChild("bobber")) or os.clock()>=resetDeadline
+                        end
+                        if oldRod.Parent and (oldRod:FindFirstChild("bobber") or (oldValues and oldValues.state.Value~=3)) then
+                            report("Previous cast is still resetting; farm start cancelled")
+                            return false,P.lastAction
+                        end
+                    end
                     report("Preparing "..mode.." farm at "..region.loc)
                     if region.loc=="Desolate Deep" and SN.Flags.InfiniteOxygen and not SN.Flags.InfiniteOxygen:Get() then
                         pcall(function() SN.Flags.InfiniteOxygen:Set(true) end)
@@ -13050,6 +13272,7 @@ end)();
                             end
                             task.wait(1)
                         end
+                        if P.farmSerial~=farmSerial then return false,"Superseded by a newer farm run" end
                         autoFishingToggle:Set(false)
                         if SN.Flags.AutoSell and SN.Flags.AutoSell:Get() then SN.Flags.AutoSell:Set(false) end
                         if target and value()>=target then final="Farm target confirmed: "..tostring(value()) break end
@@ -13385,7 +13608,7 @@ local ML={
         ["Zeus Trial"]=Vector3.new(-4307.9,-620.9,2716.6),
         ["Sunken Depths"]=Vector3.new(-4961.2,-772.3,1823.7),
         ["Ethereal Abyss"]=Vector3.new(-3725.0,-598.1,1825.3),
-        ["Poseidon Temple"]=Vector3.new(-4025.9,-538.0,899.4),
+        ["Poseidon Temple"]=Vector3.new(-4025.9,-560.1,899.4),
         ["Kraken Lair"]=Vector3.new(-4291.2,-948.5,2076.1),
         ["Northern Summit"]=Vector3.new(19824.1,138.3,5292.3),
         ["Overgrowth Caves"]=Vector3.new(20280.1,190.8,5380.3),
@@ -13393,7 +13616,7 @@ local ML={
         ["Cryogenic Canal"]=Vector3.new(19902.6,688.7,5663.3),
         ["Glacial Grotto"]=Vector3.new(19983.1,1144.0,5523.8),
         ["Frozen Furnace"]=Vector3.new(20155.9,-13.9,6073.6),
-        ["Volcanic Vents"]=Vector3.new(-2644.7,-2276.0,817.7),
+        ["Volcanic Vents"]=Vector3.new(-3180.0,-2035.0,4020.0),
         ["Challenger's Deep"]=Vector3.new(732.0,-3367.6,-1628.5),
         ["Abyssal Zenith"]=Vector3.new(-12932.4,-11004.1,108.8),
         ["Calm Zone"]=Vector3.new(-4301.6,-11003.0,3656.3),
@@ -13426,14 +13649,14 @@ local ML={
         ["Outer Deep"]=Vector3.new(1170.9,-2091.4,-12079.3),
         ["Lower Deep"]=Vector3.new(1259.1,-2567.5,-11580.6),
         ["Nate's Cave"]=Vector3.new(-439.5,-820.7,-1322.9),
-        ["Bellona's Frenzy of War"]=Vector3.new(-8794.2,-2161.4,668.2),
+        ["Bellona's Frenzy of War"]=Vector3.new(-8630,-2345,625),
         ["Apollo's Song of Light"]=Vector3.new(-8785.8,-2727.4,740.5),
         ["Poseidon's Storm of Floods"]=Vector3.new(-8843.8,-3130.9,700.0),
         ["Zeus's Thunder of Chaos"]=Vector3.new(-8843.8,-3431.9,700.0),
         ["Hades' Underworld of Indefinite"]=Vector3.new(-8586.8,-4029.4,404.5),
         ["Olympian Fissure"]=Vector3.new(-8828.3,-4273.4,-555.0),
         ["Obsidian Trench"]=Vector3.new(-1663.5,-12354.1,-98.6),
-        ["Carrot Garden"]=Vector3.new(3709.5,-1080.0,-1094.0),
+        ["Carrot Garden"]=Vector3.new(3709.5,-1127.9,-1094.0),
         ["Shark Sanctuary"]=Vector3.new(-4011.7,-1845.3,-907.1),
     },
     METEOR_GEMS={Amethyst=true,Ruby=true,Opal=true,["Lapis Lazuli"]=true,Moonstone=true},
@@ -14511,171 +14734,75 @@ function ML.isMovingEventZone(zone)
 end
 
 function ML.probeZoneWaterSurface(zone,x,z)
-    local waterParts={workspace.Terrain}
-    for _,part in ipairs(CollectionService:GetTagged("PartWater")) do
-        if part:IsA("BasePart") and part:IsDescendantOf(workspace) then table.insert(waterParts,part) end
-    end
-    local wp=RaycastParams.new()
-    wp.FilterType=Enum.RaycastFilterType.Include
-    wp.FilterDescendantsInstances=waterParts
-    wp.IgnoreWater=false
-    local topY=zone.Position.Y+zone.Size.Y/2
-    local hit=workspace:Raycast(Vector3.new(x,topY+14,z),Vector3.new(0,-math.max(zone.Size.Y+40,95),0),wp)
-    if hit and (hit.Material==Enum.Material.Water or CollectionService:HasTag(hit.Instance,"PartWater")) then
-        return hit.Position,true
-    end
-    return Vector3.new(x,math.clamp(topY,zone.Position.Y-20,zone.Position.Y+zone.Size.Y/2),z),false
+    return mobileSupport.navigation.waterSurface(zone,x,z)
 end
 
-function ML.findZonePartDirect(fishNames,locationNames)
+function ML.findZonePartDirect(fishNames,locationNames,allowUnverified)
     local parts,seen={},{}
-    local function addPart(p)
-        if p and p:IsA("BasePart") and p:IsDescendantOf(workspace) and not seen[p] then
-            seen[p]=true
-            table.insert(parts,p)
+    local function add(p)
+        if p:IsA("BasePart") and p:IsDescendantOf(workspace) and not seen[p] then seen[p]=true table.insert(parts,p) end
+    end
+    local folder=mobileSupport.getFishingZones()
+    for _,p in ipairs(folder and folder:GetDescendants() or {}) do add(p) end
+    for _,tag in ipairs({"DynamicAbundance","EventAbundance","TheHuntInstance"}) do for _,p in ipairs(CollectionService:GetTagged(tag)) do add(p) end end
+    local locations={}
+    for _,name in ipairs(locationNames or {}) do
+        table.insert(locations,string.lower(tostring(name)))
+        if name=="Poseidon Temple" then table.insert(locations,"poseidon pool") end
+        if name=="Veil of the Forsaken" then table.insert(locations,"forsaken veil") end
+    end
+    if #locations==0 then
+        for _,name in ipairs(fishNames or {}) do
+            local data=library and library.fish and library.fish[name]
+            local origins=data and data.From
+            if type(origins)=="string" then origins={origins} end
+            for _,loc in ipairs(type(origins)=="table" and origins or {}) do table.insert(locations,string.lower(loc)) end
         end
     end
-    local fishing=mobileSupport.getFishingZones()
-    for _,z in ipairs(fishing and fishing:GetChildren() or {}) do addPart(z) end
-    for _,tag in ipairs({"DynamicAbundance","EventAbundance","TheHuntInstance"}) do
-        for _,inst in ipairs(CollectionService:GetTagged(tag)) do addPart(inst) end
-    end
-    -- 1. Live Fish Radar match
+    local best,bestRank=nil,-math.huge
     for _,z in ipairs(parts) do
-        for _,fname in ipairs(fishNames or {}) do
-            local lf=string.lower(tostring(fname))
-            for _,lbl in ipairs(z:GetDescendants()) do
-                if lbl:IsA("TextLabel") and lbl.Text~="" and string.find(string.lower(lbl.Text:gsub("[%[%]]","")),lf,1,true) then
-                    return z,ML.isMovingEventZone(z),"radar ("..fname..")"
+        local low=string.lower(z.Name)
+        local rank=-math.huge
+        for _,loc in ipairs(locations) do
+            if loc~="" and loc~="none" then
+                if low:gsub("[^%w]","")==loc:gsub("[^%w]","") then rank=math.max(rank,500)
+                elseif low:find(loc,1,true) or loc:find(low,1,true) then rank=math.max(rank,350) end
+            end
+        end
+        for _,name in ipairs(fishNames or {}) do
+            local fish=string.lower(tostring(name))
+            if fish~="" then
+                if low==fish or low:find(fish,1,true) then rank=math.max(rank,650) end
+                for _,label in ipairs(z:GetDescendants()) do
+                    if label:IsA("TextLabel") and label.Text:lower():gsub("<[^>]+>",""):find(fish,1,true) then rank=math.max(rank,700) break end
                 end
             end
         end
-    end
-    -- 2. Exact / substring match on Event or Location name (prefer focused surface water pools over giant dry-land bounding envelopes!)
-    for _,loc in ipairs(locationNames or {}) do
-        local ll=string.lower(tostring(loc))
-        local best,bestRank=nil,-math.huge
-        for _,z in ipairs(parts) do
-            local zn=string.lower(z.Name)
-            if zn==ll or zn:find(ll,1,true) or ll:find(zn,1,true) then
-                if not zn:find("roaming",1,true) then
-                    local isExact=(zn==ll)
-                    local isEnvelope=(z.Size.X>420 and z.Size.Z>420 and z.Size.Y>25)
-                    local isSurfacePool=(z.Size.Y<=18 and z.Size.X>=20 and z.Size.Z>=20 and not isEnvelope)
-                    local _,hasWater=ML.probeZoneWaterSurface(z,z.Position.X,z.Position.Z)
-                    local area=math.min(z.Size.X*z.Size.Z,120000)
-                    local rank=(isExact and 100000 or 0)+(isSurfacePool and 50000 or 0)+(hasWater and 40000 or 0)-(isEnvelope and 80000 or 0)+area*0.1
-                    if rank>bestRank then
-                        best,bestRank=z,rank
-                    end
+        if rank>-math.huge and not low:find("roaming",1,true) then
+            local _,real=ML.probeZoneWaterSurface(z,z.Position.X,z.Position.Z)
+            if real or (allowUnverified and z.Position.Y<0 and z.Size.Y<=24) then
+                if not real then rank-=1000 end
+                rank+=z.Size.Y<=18 and 100 or 0
+                if z.Size.Y>25 and z.Size.X>420 and z.Size.Z>420 then rank-=250 end
+                if real and z.Position.Y<50 then
+                    local held=rod()
+                    local data=held and library.rods[held.Name]
+                    local bank=mobileSupport.navigation.findBank(z,data and tonumber(data.LineDistance) or 50)
+                    if bank then rank+=160 end
                 end
-            end
-        end
-        if best then return best,ML.isMovingEventZone(best),best.Name end
-    end
-    -- 3. Fish name directly in dynamic event zone name (e.g. "Orca" -> "Orcas Pool")
-    for _,fname in ipairs(fishNames or {}) do
-        local lf=string.lower(tostring(fname))
-        for _,z in ipairs(parts) do
-            if string.lower(z.Name):find(lf,1,true) then
-                return z,true,z.Name
+                if rank>bestRank then best,bestRank=z,rank end
             end
         end
     end
-    -- 4. Fallback via library.fish.From
-    for _,fname in ipairs(fishNames or {}) do
-        local fd=library and library.fish and library.fish[fname]
-        local origins=fd and (type(fd.From)=="table" and fd.From or (type(fd.From)=="string" and fd.From~="None" and {fd.From} or {})) or {}
-        for _,orig in ipairs(origins) do
-            local lo=string.lower(orig)
-            for _,z in ipairs(parts) do
-                if string.lower(z.Name)==lo or string.lower(z.Name):find(lo,1,true) then
-                    return z,ML.isMovingEventZone(z),z.Name
-                end
-            end
-        end
-    end
-    return nil,false,"not loaded"
+    if best then return best,ML.isMovingEventZone(best),best.Name end
+    return nil,false,"No loaded native fishing surface matches the target"
 end
+
 
 -- Find a REAL SERVER SOLID BANK (shore, dock, rock, cavern ledge) within rod cast distance of zone water!
 -- Standing on real server ground gives a valid footing for server cast validation!
 function ML.findRealSolidBankForZone(zone,maxCastDist)
-    if not (zone and zone:IsA("BasePart")) then return nil,nil end
-    local c=player.Character
-    local root=c and c:FindFirstChild("HumanoidRootPart")
-    if not (c and root) then return nil,nil end
-    local maxLine=math.clamp(tonumber(maxCastDist) or 55,1,1000)
-    local ex={c,zone}
-    if ML.deckPart then table.insert(ex,ML.deckPart) end
-    local mp=workspace:FindFirstChild("SN_MasteryWaterPlatform")
-    if mp then table.insert(ex,mp) end
-    local zf=workspace:FindFirstChild("zones")
-    if zf then table.insert(ex,zf) end
-    local boatsF=workspace:FindFirstChild("active") and workspace.active:FindFirstChild("boats")
-    if boatsF then table.insert(ex,boatsF) end
-    local gp=RaycastParams.new()
-    gp.FilterType=Enum.RaycastFilterType.Exclude
-    gp.FilterDescendantsInstances=ex
-    gp.IgnoreWater=true
-    gp.RespectCanCollide=true
-
-    local topY=zone.Position.Y+zone.Size.Y/2
-    local baseR=math.max(zone.Size.X,zone.Size.Z)*0.5
-    local radii={}
-    for _,frac in ipairs({0.35,0.65,0.92,1.08,1.22}) do
-        local r=math.clamp(baseR*frac+(frac>=1 and 8 or 0),12,math.min(baseR+45,280))
-        table.insert(radii,r)
-    end
-    local bestStand,bestWater,bestScore=nil,nil,-math.huge
-    for _,rad in ipairs(radii) do
-        for i=0,15 do
-            local ang=i*(math.pi/8)
-            local sx=zone.Position.X+math.cos(ang)*rad
-            local sz=zone.Position.Z+math.sin(ang)*rad
-            local hit=workspace:Raycast(Vector3.new(sx,topY+48,sz),Vector3.new(0,-95,0),gp)
-            if hit and hit.Material~=Enum.Material.Water and not CollectionService:HasTag(hit.Instance,"PartWater") and hit.Normal.Y>=0.68 and hit.Position.Y>=topY-1 and hit.Position.Y<=topY+28 then
-                local matLow=string.lower(tostring(hit.Material))
-                local nmLow=string.lower(tostring(hit.Instance.Name))
-                local unsafe=matLow:find("lava",1,true) or matLow:find("crackedlava",1,true) or nmLow:find("lava",1,true) or nmLow:find("magma",1,true) or nmLow:find("toxic",1,true)
-                if not unsafe then
-                    local standPos=hit.Position+Vector3.new(0,3.2,0)
-                    -- Check headroom above stand point
-                    if not workspace:Raycast(standPos,Vector3.new(0,5.5,0),gp) then
-                        -- Probe unobstructed water inside the zone within rod cast range
-                        local dirToCenter=Vector3.new(zone.Position.X-standPos.X,0,zone.Position.Z-standPos.Z)
-                        if dirToCenter.Magnitude>0.5 then
-                            dirToCenter=dirToCenter.Unit
-                            for _,wDist in ipairs({14,22,32,44}) do
-                                if wDist<=maxLine*0.86 then
-                                    local wx=standPos.X+dirToCenter.X*wDist
-                                    local wz=standPos.Z+dirToCenter.Z*wDist
-                                    -- Verify (wx, wz) lies inside zone XZ bounds!
-                                    if math.abs(wx-zone.Position.X)<=zone.Size.X*0.52 and math.abs(wz-zone.Position.Z)<=zone.Size.Z*0.52 then
-                                        local wPos,isRealWater=ML.probeZoneWaterSurface(zone,wx,wz)
-                                        if wPos and isRealWater and (wPos-standPos).Magnitude<=maxLine*0.88 and wPos.Y<=standPos.Y+1.5 then
-                                            local losDir=(wPos+Vector3.new(0,1.5,0))-standPos
-                                            if not workspace:Raycast(standPos,losDir,gp) then
-                                                local score=100-math.abs(wDist-20)-math.abs(hit.Position.Y-(topY+3))*1.5
-                                                if score>bestScore then
-                                                    bestScore=score
-                                                    bestStand=standPos
-                                                    bestWater=wPos
-                                                end
-                                                break
-                                            end
-                                        end
-                                    end
-                                end
-                            end
-                        end
-                    end
-                end
-            end
-        end
-        if bestStand then break end
-    end
-    return bestStand,bestWater
+    return mobileSupport.navigation.findBank(zone,maxCastDist)
 end
 
 function ML.stopMovingZoneTracker()
@@ -14697,7 +14824,8 @@ function ML.stopMovingZoneTracker()
     end
     local c=player.Character
     local h=c and c:FindFirstChildOfClass("Humanoid")
-    if h then pcall(function() h:SetStateEnabled(Enum.HumanoidStateType.Swimming,true) end) end
+    if h then pcall(function() h:SetStateEnabled(Enum.HumanoidStateType.Swimming,ML.previousSwimEnabled~=false) end) end
+    ML.previousSwimEnabled=nil
 end
 
 function ML.computeZoneDeckTargets(zone)
@@ -14718,7 +14846,7 @@ function ML.computeZoneDeckTargets(zone)
     if not wSurf or not realWater then return nil,nil,nil end
     local wy=wSurf.Y
     local deckPos=Vector3.new(tx,wy+1.0,tz)
-    local standPos=Vector3.new(tx,wy+4.5,tz)
+    local standPos=Vector3.new(tx,wy+1.55+mobileSupport.navigation.rootHeight(),tz)
     local dir=Vector3.new(lookX-tx,0,lookZ-tz)
     dir=dir.Magnitude>0.1 and dir.Unit or Vector3.new(1,0,0)
     local waterTarget=Vector3.new(tx+dir.X*14,wy,tz+dir.Z*14)
@@ -14780,9 +14908,8 @@ function ML.startMovingZoneTracker(zone)
     if not (zone and zone:IsA("BasePart") and zone.Parent) then return false,"invalid zone" end
     local deckPos,standPos,waterTarget=ML.computeZoneDeckTargets(zone)
     if not deckPos then return false,"failed to compute zone deck" end
-    if waterTarget.Y>=110 and waterTarget.Y<=145 then
-        return ML.beginNormalOceanBoat(zone,waterTarget)
-    end
+    -- Try direct current-zone casting first. A rejected local deck can fall
+    -- back to the already-authorized normal owned boat without changing pools.
     safeRequestStream(standPos, 0.35)
 
     local deck=Instance.new("Part")
@@ -14807,6 +14934,8 @@ function ML.startMovingZoneTracker(zone)
     local h=c and c:FindFirstChildOfClass("Humanoid")
     local root=c and c:FindFirstChild("HumanoidRootPart")
     if c and h and root then
+        ML.previousSwimEnabled=h:GetStateEnabled(Enum.HumanoidStateType.Swimming)
+        h:SetStateEnabled(Enum.HumanoidStateType.Swimming,false)
         root.Anchored=false
         root.CFrame=CFrame.lookAt(standPos,Vector3.new(waterTarget.X,standPos.Y,waterTarget.Z))
         root.AssemblyLinearVelocity=Vector3.zero
@@ -14911,6 +15040,13 @@ function ML.healCastRejection()
     local c=player.Character
     local root=c and c:FindFirstChild("HumanoidRootPart")
     if root then root.Anchored=false end
+    if ML.deckPart and ML.trackedZone and ML.liveWaterTarget and ML.liveWaterTarget.Y>=110 and ML.liveWaterTarget.Y<=145 then
+        local zone=ML.trackedZone
+        ML.stopMovingZoneTracker()
+        local ok,why=ML.beginNormalOceanBoat(zone)
+        player:SetAttribute("SNDirectCastStatus",ok and "Direct deck was rejected; using the owned boat at the same event" or tostring(why))
+        return ok,why
+    end
     player:SetAttribute("SNDirectCastStatus","Cast rejected at current spot; waiting for a valid grounded cast")
 end
 
@@ -14926,12 +15062,29 @@ function ML.routeExactZone(zone)
     local line=data and tonumber(data.LineDistance) or 50
     local stand,water
     stand,water=ML.findRealSolidBankForZone(zone,line)
+    if not stand and zone.Position.Y<0 and zone.Size.Y<=24 then
+        local staged=mobileSupport.navigation.findBank(zone,line,true)
+        if staged then
+            local before=current and current.CFrame
+            local moved=mobileSupport.navigation.moveRoot(staged)
+            if moved then
+                safeRequestStream(staged,0.5)
+                local deadline=os.clock()+2.5
+                repeat
+                    task.wait(0.1)
+                    stand,water=ML.findRealSolidBankForZone(zone,line)
+                until stand or not alive() or os.clock()>deadline
+                if not stand and before then mobileSupport.navigation.moveRoot(before.Position) end
+            end
+        end
+    end
     if stand and water then
         local c=player.Character
         local h=c and c:FindFirstChildOfClass("Humanoid")
         local root=c and c:FindFirstChild("HumanoidRootPart")
         if not (h and root) then return false,"Character is not ready" end
-        c:PivotTo(CFrame.lookAt(stand,Vector3.new(water.X,stand.Y,water.Z)))
+        local moved,why=mobileSupport.navigation.moveRoot(stand,water)
+        if not moved then return false,why end
         root.AssemblyLinearVelocity=Vector3.zero
         root.AssemblyAngularVelocity=Vector3.zero
         ML.liveStandPos,ML.liveLookPos,ML.liveWaterTarget=stand,water,water
@@ -14940,19 +15093,22 @@ function ML.routeExactZone(zone)
         ML.liveMoveMode="Direct verified dry bank"
         return true,ML.liveMoveMode
     end
+    if zone.Position.Y<50 and not ML.isMovingEventZone(zone) then
+        return false,"No verified dry ledge at the native pool height; cavern teleport cancelled"
+    end
     local ok,why=ML.startMovingZoneTracker(zone)
     if not ok then return false,"No dry bank or verified surface water: "..tostring(why) end
     return true,why
 end
 function ML.directTeleportToWaterZone(location,liveZone)
-    local zone=liveZone or ML.findZonePartDirect({}, {location})
+    local zone=liveZone or ML.findZonePartDirect({}, {location},true)
     if not zone then
         local coordinate=ML.AREA_COORDS[location]
         if coordinate then safeRequestStream(coordinate,0.5) end
         local deadline=os.clock()+4
         repeat
             task.wait(0.2)
-            zone=ML.findZonePartDirect({}, {location})
+            zone=ML.findZonePartDirect({}, {location},true)
         until zone or not alive() or os.clock()>=deadline
     end
     if not zone then return false,"No verified loaded water pool for "..tostring(location).."; character was not moved" end
@@ -15104,7 +15260,7 @@ local function mlStartBoatFishingAt(fishNames,locationNames,allowSell,state,owne
     local rodLineDist=rData and tonumber(rData.LineDistance) or 50
 
     -- Locate target zone (loaded fishing zones, DynamicAbundance/EventAbundance/TheHuntInstance, or Fish Radar)
-    local zone,isMoving,zoneLabel=ML.findZonePartDirect(fishNames,locationNames)
+    local zone,isMoving,zoneLabel=ML.findZonePartDirect(fishNames,locationNames,true)
     if not zone and locationNames and #locationNames>0 then
         for _,loc in ipairs(locationNames) do
             local coordinate=ML.AREA_COORDS[loc]
@@ -15112,7 +15268,7 @@ local function mlStartBoatFishingAt(fishNames,locationNames,allowSell,state,owne
             local deadline=os.clock()+4
             repeat
                 task.wait(0.2)
-                zone,isMoving,zoneLabel=ML.findZonePartDirect(fishNames,{loc})
+                zone,isMoving,zoneLabel=ML.findZonePartDirect(fishNames,{loc},true)
             until zone or not (alive() and activeFn()) or os.clock()>=deadline
             if zone then break end
         end
@@ -15122,46 +15278,10 @@ local function mlStartBoatFishingAt(fishNames,locationNames,allowSell,state,owne
     safeRequestStream(zone.Position, 0.35)
     task.wait(0.2)
 
-    local okR,whyR=false,"direct route failed"
-    local isMoveZone=isMoving or ML.isMovingEventZone(zone)
-    -- Mode A: Static zone with a REAL SERVER SOLID BANK within rod cast distance -> validated server footing without a boat!
-    do
-        local bankStand,bankWater=ML.findRealSolidBankForZone(zone,rodLineDist)
-        if bankStand and bankWater then
-            local c=player.Character
-            local h=c and c:FindFirstChildOfClass("Humanoid")
-            local root=c and c:FindFirstChild("HumanoidRootPart")
-            if c and h and root then
-                pcall(function() h:SetStateEnabled(Enum.HumanoidStateType.Swimming,true) end)
-                c:PivotTo(CFrame.lookAt(bankStand,Vector3.new(bankWater.X,bankStand.Y,bankWater.Z)))
-                root.AssemblyLinearVelocity=Vector3.zero
-                root.AssemblyAngularVelocity=Vector3.zero
-                pcall(function() h:ChangeState(Enum.HumanoidStateType.Running) end)
-                task.wait(0.35)
-                ML.liveStandPos=bankStand
-                ML.liveLookPos=bankWater
-                ML.liveWaterTarget=bankWater
-                getgenv().SNHubForceWaterTarget=bankWater
-                getgenv().SNHubNeedsAnchorCast=false
-                ML.liveMoveMode="Direct Shore (No Boat)"
-                mlActiveSpec={Zone=zone,Name=zone.Name,Position=zone.Position,Size=zone.Size,WaterPos=bankWater,LookPos=bankWater,IsBank=true}
-                okR,whyR=true,"Direct Shore -> "..zone.Name.." (Real Ground · No Boat)"
-            end
-        end
-    end
-
-    -- Mode B: Moving Event Zone (Orcas Pool, Whales Pool, Sharks, Megalodon, Isonade) OR pure open-ocean zone without shore ->
-    -- Boatless elevated dry deck + continuous live Heartbeat zone tracking + range-checked casting at the current spot!
-    if not okR then
-        local okTrack,trackMsg=ML.startMovingZoneTracker(zone)
-        if okTrack then
-            mlActiveSpec={Zone=zone,Name=zone.Name,Position=zone.Position,Size=zone.Size,WaterPos=ML.liveWaterTarget or zone.Position,LookPos=ML.liveLookPos or zone.Position,IsMoving=isMoveZone}
-            okR,whyR=true,tostring(trackMsg)
-        else
-            return false,tostring(trackMsg)
-        end
-    end
+    local okR,whyR=ML.routeExactZone(zone)
     if not okR then return false,whyR end
+    mlActiveSpec={Zone=zone,Name=zone.Name,Position=zone.Position,Size=zone.Size,WaterPos=ML.liveWaterTarget,LookPos=ML.liveWaterTarget,IsBank=ML.deckPart==nil and not ML.normalBoatMode,IsMoving=isMoving}
+
 
     -- Guarantee the target tier rod (Best/Mid/Low) is physically held in player.Character
     if method=="Rod" then
@@ -15183,7 +15303,7 @@ local function mlStartBoatFishingAt(fishNames,locationNames,allowSell,state,owne
     rejectedCasts=0
     castRetryAt=0
     pendingResultAt=0
-    lastZoneMove=0
+    lastZoneMove=os.clock()
     if SN.Flags.ReelControlEnabled and not SN.Flags.ReelControlEnabled:Get() then SN.Flags.ReelControlEnabled:Set(true) end
     if SN.Flags.AutoFullReelBar and not SN.Flags.AutoFullReelBar:Get() then SN.Flags.AutoFullReelBar:Set(true) end
     if SN.Flags.InstantCast and not SN.Flags.InstantCast:Get() then SN.Flags.InstantCast:Set(true) end
@@ -15294,7 +15414,7 @@ local function mlInteractNpc(npcModel,preferredPhrase,activeFn)
     task.wait(0.25)
     local pOk,pErr=activatePrompt(prompt)
     if not pOk then return false,pErr end
-    local deadline=os.clock()+10
+    local deadline=os.clock()+30
     local clicks=0
     local submitted={}
     local function effectivelyVisible(obj)
@@ -15308,7 +15428,7 @@ local function mlInteractNpc(npcModel,preferredPhrase,activeFn)
     end
     local badWords={"nevermind","leave","goodbye","bye","cancel","no thanks","not now","exit","close","decline","forget it","batal","tidak","keluar","tutup","pergi","lain kali","sampai jumpa","lupakan"}
     local goodWords={"accept","yes","sure","okay","give","hand","deliver","turn in","here","claim","finish","complete","take","i have","quest","help","tell me","ready","ya","terima","ambil","serahkan","berikan","selesai","klaim","siap","lanjut","beli","bantu","misi","tukar","perbaiki"}
-    while activeFn() and alive() and os.clock()<deadline and clicks<5 do
+    while activeFn() and alive() and os.clock()<deadline and clicks<8 do
         local bestBtn,bestScore,bestText=nil,-999,nil
         for _,root in ipairs({player.PlayerGui,player.Character}) do
             for _,btn in ipairs(root and root:GetDescendants() or {}) do
@@ -15340,7 +15460,12 @@ local function mlInteractNpc(npcModel,preferredPhrase,activeFn)
             end
         end
         if bestBtn and bestScore>0 then
-            local ok,activated=pcall(activateGuiButton,bestBtn)
+            local ok,activated
+            if type(firesignal)=="function" and type(getconnections)=="function" and #getconnections(bestBtn.MouseButton1Click)>0 then
+                ok,activated=pcall(function() firesignal(bestBtn.MouseButton1Click) return true end)
+            else
+                ok,activated=pcall(activateGuiButton,bestBtn)
+            end
             if not ok or not activated then return false,"NPC response could not be activated" end
             submitted[bestBtn]=submitted[bestBtn] or {}
             submitted[bestBtn][bestText]=true
@@ -16219,36 +16344,13 @@ function ML.ensureIslandUnlocked(locName,activeFn,state)
         end
         return true,"Atlantis ready"
     end
-    -- 7. Mariana's Veil (Dr. Glimmerfin MarianasEntry + Submarine + Calm Zone 3 Podium Fish)
-    if low:find("mariana",1,true) or low:find("volcanic vents",1,true) or low:find("challenger's deep",1,true) or low:find("abyssal zenith",1,true) or low:find("calm zone",1,true) or low:find("veil of the forsaken",1,true) then
-        ML.ensureGearOwnedAndEquipped({{name="Advanced Diving Gear",fallback="Basic Diving Gear",mode="Oxygen"}},activeFn,state)
-        if questShared and questCatalog and questCatalog["MarianasEntry"] and questShared:GetState(player,"MarianasEntry")~=4 then
-            mlStatus:SetText("Masterline [Unlock Mariana's Veil]: running Dr. Glimmerfin (MarianasEntry) quest...")
-            pcall(mlRunQuestRod,{name="Mariana's Veil Submarine",plan={"MarianasEntry"},level=0},activeFn,state)
+    -- Mariana entry is a native quest. Upgrade offerings are handled by the
+    -- independent Mariana Trials engine, not by firing fish at upgrade stations.
+    if low:find("mariana",1,true) or low:find("volcanic vents",1,true) or low:find("challenger",1,true) or low:find("abyssal zenith",1,true) or low:find("calm zone",1,true) or low:find("forsaken veil",1,true) or low:find("veil of the forsaken",1,true) then
+        if questShared and questShared:GetState(player,"MarianasEntry")~=4 then
+            return false,"Complete Mariana entry using Auto Mariana's Veil Trials in Missions"
         end
-        local subPlaceRE=net:FindFirstChild("RE/SubmarineCraftService/PlacePart")
-        if subPlaceRE then
-            for _,partName in ipairs({"Windows","Metal Panels","Back Fins","Side Fins","Submarine Top"}) do
-                if mlCountItem(partName)>0 then pcall(function() subPlaceRE:FireServer(partName) end) end
-            end
-        end
-        -- Auto-place Calm Zone Podium fish (Magma Leviathan, Frozen Leviathan, Crowned Anglerfish) if owned!
-        local podRE=net:FindFirstChild("RE/MarianaPodiumService/Place")
-        if podRE then
-            for _,pod in ipairs(CollectionService:GetTagged("MarianaPodium")) do
-                for _,fName in ipairs({"Magma Leviathan","Frozen Leviathan","Crowned Anglerfish"}) do
-                    if mlCountItem(fName)>0 then
-                        local pos=pod:IsA("Model") and pod:GetPivot().Position or (pod:IsA("BasePart") and pod.Position)
-                        if pos then
-                            pcall(teleportTo,pos+Vector3.new(0,3,0),pos.Y-25)
-                            ML.equipToolByName(fName)
-                            pcall(function() podRE:FireServer(pod.Name) end)
-                        end
-                    end
-                end
-            end
-        end
-        return true,"Mariana's Veil ready"
+        return true,"Mariana entry reward confirmed"
     end
     -- 8. Tidefall (Deep Diver LostDiver quest + Advanced Diving Gear + Super Flippers + Abyssal Tonic!)
     if low:find("tidefall",1,true) or low:find("collapsed ruins",1,true) or low:find("crowned ruins",1,true) or low:find("sunken reliquary",1,true) or low:find("coral bastion",1,true) or low:find("thalassar",1,true) then
@@ -17016,15 +17118,19 @@ function ML.runTreasureChests(activeFn,state,onlyIfMaps)
     if #repaired==0 and #unrepaired==0 then return false,"no Treasure Maps in inventory" end
     mlStopFishingAndSell()
     -- 1. Repair unrepaired maps at Jack Marrow (Forsaken Shores) if we have coins (250 C$ each)
-    if #unrepaired>0 and mlCoins()>=500 then
+    if #unrepaired>0 and mlCoins()>=250 then
         mlStatus:SetText("Masterline [Treasure Chests]: repairing "..#unrepaired.." Treasure Map(s) at Jack Marrow...")
         mlUpdateWork("Rod Journal · Sunken & Auric Rod","Repair Treasure Maps","Maps to repair: "..#unrepaired.." (250 C$ each)","TP to Forsaken Shores -> talking to Jack Marrow")
         local jm=workspace:FindFirstChild("world") and workspace.world:FindFirstChild("npcs") and workspace.world.npcs:FindFirstChild("Jack Marrow",true)
         if not jm then
             pcall(teleportTo,ML.AREA_COORDS["Forsaken Shores"],110)
-            task.wait(0.8)
-            jm=workspace:FindFirstChild("world") and workspace.world:FindFirstChild("npcs") and workspace.world.npcs:FindFirstChild("Jack Marrow",true)
+            local deadline=os.clock()+6
+            repeat
+                task.wait(0.15)
+                jm=workspace:FindFirstChild("world") and workspace.world:FindFirstChild("npcs") and workspace.world.npcs:FindFirstChild("Jack Marrow",true)
+            until jm or not activeFn() or os.clock()>=deadline
         end
+        if not jm then return false,"Jack Marrow is not streamed at Forsaken Shores; map repair is waiting" end
         if jm then
             for i=1,math.min(#unrepaired,5) do
                 if not (activeFn() and alive()) then break end
@@ -17034,6 +17140,9 @@ function ML.runTreasureChests(activeFn,state,onlyIfMaps)
                 if not talked then return false,why end
                 local deadline=os.clock()+4
                 repeat task.wait(0.15) until not activeFn() or (inv[unrepaired[i]] and inv[unrepaired[i]].sub and inv[unrepaired[i]].sub.Repaired) or os.clock()>=deadline
+                if inv[unrepaired[i]] and not (inv[unrepaired[i]].sub and inv[unrepaired[i]].sub.Repaired) then
+                    return false,"Jack Marrow has not confirmed map repair; retry when the dialog is ready"
+                end
             end
         end
         -- Re-scan repaired maps
@@ -17066,8 +17175,10 @@ function ML.runTreasureChests(activeFn,state,onlyIfMaps)
             if pr then pcall(activatePrompt,pr) end
         end
         if openRE then pcall(function() openRE:FireServer(m.id) end) end
+        local confirmedUntil=os.clock()+3
+        repeat task.wait(0.1) until inv[m.id]==nil or not activeFn() or os.clock()>=confirmedUntil
+        if inv[m.id]~=nil then return false,"Chest opening was not confirmed by map consumption" end
         opened+=1
-        task.wait(0.6)
     end
     -- Also check Treasure Rod if we haven't bought it yet and coins >= 50K
     if not onlyIfMaps and not mlOwnsRod("Treasure Rod") and mlCoins()>=50000 then
@@ -17261,7 +17372,7 @@ function ML.solvePuzzleRod(entry,activeFn,state)
         local needIsl=entry.bestReq[1].Island
         if needIsl and state and state.missingByLoc and #(state.missingByLoc[needIsl] or {})>0 then
             mlStatus:SetText("Masterline ["..rodName.."]: completing "..needIsl.." Bestiary 100% first...")
-            return mlFarmBestiaryLocation({loc=needIsl,fish=state.missingByLoc[needIsl],unlocksRods={rodName},isRodGate=true},activeFn,state)
+            return ML.farmBestiaryLocation({loc=needIsl,fish=state.missingByLoc[needIsl],unlocksRods={rodName},isRodGate=true},activeFn,state)
         end
     end
     -- Prepare destination area & gear first!
@@ -17333,7 +17444,7 @@ function ML.solvePuzzleRod(entry,activeFn,state)
         return false,"Crystalized Rod pedestal requires 2 players holding Glass Diamond simultaneously (will auto-buy as soon as IcePuzzlePass unlocks)"
     elseif rodName=="Trident Rod" then
         if state and state.missingByLoc and #(state.missingByLoc["Desolate Deep"] or {})>0 then
-            return mlFarmBestiaryLocation({loc="Desolate Deep",fish=state.missingByLoc["Desolate Deep"],unlocksRods={"Trident Rod"},isRodGate=true},activeFn,state)
+            return ML.farmBestiaryLocation({loc="Desolate Deep",fish=state.missingByLoc["Desolate Deep"],unlocksRods={"Trident Rod"},isRodGate=true},activeFn,state)
         end
         if mlCoins()<150000 then mlEnsureCoins(150000,activeFn,state) end
         return mlBuyRodByName("Trident Rod",entry.data)
@@ -17501,7 +17612,7 @@ mlRunQuestRod=function(qrEntry,activeFn,state)
                 if oType=="BestiaryDiscover" then
                     local bLoc=tostring(obj[3] or "Roslit Bay")
                     if state and state.missingByLoc and #(state.missingByLoc[bLoc] or {})>0 then
-                        return mlFarmBestiaryLocation({loc=bLoc,fish=state.missingByLoc[bLoc],unlocksRods={rodName},isRodGate=true},activeFn,state)
+                        return ML.farmBestiaryLocation({loc=bLoc,fish=state.missingByLoc[bLoc],unlocksRods={rodName},isRodGate=true,stopAtPct=tonumber(obj[2])},activeFn,state)
                     end
                     return true,"Bestiary requirement ready for "..bLoc
                 elseif oType=="HaveRod" then
@@ -18908,6 +19019,7 @@ mlCtrlCard:CreateToggle({Name="Auto Boom Ball (26x Sea Mine Unlock when Targeted
     ML.autoBoomBall=on==true
 end})
 ML.scanState=mlScanState
+ML.farmBestiaryLocation=mlFarmBestiaryLocation
 ML.countItem=mlCountItem
 ML.ownsRod=mlOwnsRod
 ML.interactNpc=mlInteractNpc
@@ -19064,7 +19176,6 @@ local okAL,errAL=pcall(function()
     local LAYER_CHAINS={
         "All Layers (Full Auto)",
         "Wrath of Olympus (5 God Layers)",
-        "Mariana's Veil (5 Layers)",
         "Cultist Lair (4 Layers)",
         "The Deep (3 Layers)",
         "Tidefall (4 Layers)",
@@ -19110,39 +19221,11 @@ local okAL,errAL=pcall(function()
     local function safeTpPos(pos)
         if typeof(pos)~="Vector3" then return false end
         safeRequestStream(pos,0.8)
-        local c=player.Character
-        local h=c and c:FindFirstChildOfClass("Humanoid")
-        local root=c and c:FindFirstChild("HumanoidRootPart")
-        if not (h and root) or h.Health<=0 then return false end
-        if h.SeatPart then h.Sit=false task.wait(0.2) end
-        if h.SeatPart then return false end
-        local rp=RaycastParams.new()
-        rp.FilterType=Enum.RaycastFilterType.Exclude
-        local ex={c}
-        if workspace:FindFirstChild("zones") then table.insert(ex,workspace.zones) end
-        local npcs=workspace:FindFirstChild("world") and workspace.world:FindFirstChild("npcs")
-        if npcs then table.insert(ex,npcs) end
-        rp.FilterDescendantsInstances=ex
-        rp.IgnoreWater=false
-        rp.RespectCanCollide=true
-        for _,height in ipairs({4,16,32}) do
-        for _,off in ipairs({Vector3.new(3,0,0),Vector3.new(-3,0,0),Vector3.new(0,0,3),Vector3.new(0,0,-3),Vector3.zero}) do
-            local hit=workspace:Raycast(pos+off+Vector3.new(0,height,0),Vector3.new(0,-height-12,0),rp)
-            if hit and hit.Normal.Y>=0.6 and hit.Material~=Enum.Material.Water and not CollectionService:HasTag(hit.Instance,"PartWater") then
-                local low=string.lower(hit.Instance.Name.." "..tostring(hit.Material))
-                if not low:find("lava",1,true) and not low:find("magma",1,true) then
-                    local landing=hit.Position+Vector3.new(0,3,0)
-                    c:PivotTo(CFrame.new(landing)*root.CFrame:ToObjectSpace(c:GetPivot()))
-                    root.Anchored=false
-                    root.AssemblyLinearVelocity=Vector3.zero
-                    task.wait(0.2)
-                    return true
-                end
-            end
-        end
-        end
-        return false
+        local floor=mobileSupport.navigation.findDryFloor(pos,{radius=20,drop=36,minY=pos.Y-36})
+        if not floor then return false end
+        return mobileSupport.navigation.moveRoot(floor+Vector3.new(0,mobileSupport.navigation.rootHeight(),0))
     end
+
 
     local function interactTaggedPrompts(tagName,maxCount,activeFn,filterFn)
         local acted=0
@@ -19154,12 +19237,8 @@ local okAL,errAL=pcall(function()
                 local pr=inst:IsA("ProximityPrompt") and inst or inst:FindFirstChildWhichIsA("ProximityPrompt",true)
                 local pos=inst:IsA("BasePart") and inst.Position or (inst:IsA("Model") and inst:GetPivot().Position) or (pr and pr.Parent and pr.Parent:IsA("BasePart") and pr.Parent.Position)
                 if pr and pr.Enabled and pos then
-                    if not safeTpPos(pos) then continue end
-                    if tagName=="BellonaRoyalGuard" then
-                        local ml=getML()
-                        if ml and ml.equipToolByName then ml.equipToolByName("Bellona Sword") end
-                    end
-                    local ok,activated=pcall(activatePrompt,pr)
+                    local required=tagName=="BellonaWeaponRack" and "Bellona Sword" or nil
+                    local ok,activated=pcall(AL.nativePrompt,pr,required,activeFn)
                     if ok and activated then acted+=1 end
                     task.wait(0.28)
                     if maxCount and acted>=maxCount then break end
@@ -19173,6 +19252,123 @@ local okAL,errAL=pcall(function()
         local ok,repl=pcall(function() return mobileSupport.requireIsolated(RS.packages.Replion).Client:GetReplion("BellonaRoyalGuards") end)
         return ok and repl and repl.Data or {}
     end
+    function AL.nativePrompt(pr,toolName,activeFn)
+        if not (activeFn() and alive()) then return false,"Stopped" end
+        if not pr or not pr:IsA("ProximityPrompt") or not pr.Enabled then return false,"Native prompt is unavailable" end
+        local ml=getML()
+        local parent=pr.Parent
+        local model=parent and (parent:IsA("Model") and parent or parent:FindFirstAncestorOfClass("Model"))
+        local handle=parent and (parent:IsA("BasePart") and parent or parent:IsA("Attachment") and parent.Parent or model and model:FindFirstChildWhichIsA("BasePart",true))
+        if not (model and handle and handle:IsA("BasePart")) then return false,"Native interaction has no physical handle" end
+        local required=toolName or pr:GetAttribute("RequiredTool") or pr:GetAttribute("RequiredItem")
+        if type(required)=="string" and required~="" and not ml.equipToolByName(required) then return false,"Hold the required item: "..required end
+        local moved,why=approachShop(model,handle,pr)
+        if not moved then return false,why end
+        task.wait(0.25)
+        if not (activeFn() and alive()) then return false,"Stopped" end
+        return activatePrompt(pr)
+    end
+    function AL.liveTagged(tag)
+        local out={}
+        for _,v in ipairs(CollectionService:GetTagged(tag)) do if v:IsDescendantOf(workspace) then out[#out+1]=v end end
+        return out
+    end
+    function AL.streamAt(point)
+        safeRequestStream(point,0.8)
+        local deadline=os.clock()+0.6
+        repeat task.wait(0.1) until not alive() or os.clock()>deadline
+    end
+    function AL.runBellona(activeFn,state)
+        local ml=getML()
+        if readPdr("WrathOfOlympus.DivineSealsBroken.Bellona")==true then return true,"Bellona seal already confirmed" end
+        ml.stopFishingAndSell(true)
+        AL.streamAt(Vector3.new(-8630,-2345,625))
+        if not safeTpPos(Vector3.new(-8630,-2345,625)) then return false,"Bellona dry entrance did not stream" end
+        local blockers={}
+        local function act(tag,tool,filter)
+            local count=0
+            for _,v in ipairs(AL.liveTagged(tag)) do
+                if not (activeFn() and alive()) then break end
+                if filter and not filter(v) then continue end
+                local pr=v:FindFirstChildWhichIsA("ProximityPrompt",true)
+                if pr and pr.Enabled then
+                    local ok,why=AL.nativePrompt(pr,tool,activeFn)
+                    if ok then count+=1 else blockers[#blockers+1]=tostring(why) end
+                    task.wait(0.4)
+                end
+            end
+            return count
+        end
+        alSetAction("Wrath of Olympus","Bellona · Swords","Collecting only swords not yet confirmed by the server")
+        for _,seed in ipairs({Vector3.new(-8955,-2288,105),Vector3.new(-8936,-2345,800),Vector3.new(-8920,-2315,960),Vector3.new(-8487,-2363,543),Vector3.new(-8705,-2340,910)}) do
+            if not (activeFn() and alive()) then return false,"Stopped" end
+            if countTblTrue(bellonaState().SwordsCollected)>=5 then break end
+            AL.streamAt(seed)
+            act("BellonaMisplacedSword",nil,function(v) return not (bellonaState().SwordsCollected or {})[v:GetAttribute("SwordId")] end)
+        end
+        alSetAction("Wrath of Olympus","Bellona · Weapon Rack","Equipping each Bellona Sword before placing it")
+        AL.streamAt(Vector3.new(-8565,-2336,691))
+        for _=1,5 do
+            if not (activeFn() and alive()) then return false,"Stopped" end
+            local before=tonumber(bellonaState().SwordsPlaced) or 0
+            if before>=5 or ml.countItem("Bellona Sword")==0 then break end
+            local n=act("BellonaWeaponRack","Bellona Sword")
+            local deadline=os.clock()+2
+            repeat task.wait(0.1) until (tonumber(bellonaState().SwordsPlaced) or 0)>before or not activeFn() or os.clock()>deadline
+            if n==0 or (tonumber(bellonaState().SwordsPlaced) or 0)<=before then blockers[#blockers+1]="Server did not confirm the sword placement" break end
+        end
+        if (tonumber(bellonaState().SwordsPlaced) or 0)>=5 and not bellonaState().HelmetCollected then
+            AL.streamAt(Vector3.new(-8475,-2362,729))
+            act("BellonaHelmet")
+        end
+        alSetAction("Wrath of Olympus","Bellona · Shield","Collecting the two ground fragments before fishing for the remaining three")
+        for _,seed in ipairs({Vector3.new(-8742,-2362,691),Vector3.new(-9040,-2340,1050)}) do
+            if not (activeFn() and alive()) then return false,"Stopped" end
+            AL.streamAt(seed)
+            act("BellonaShieldFragment",nil,function(v) return not (bellonaState().ShieldFragments or {})[v:GetAttribute("FragmentId")] end)
+        end
+        for _,seed in ipairs({Vector3.new(-8630,-2345,625),Vector3.new(-9000,-2360,950),Vector3.new(-8990,-2290,220)}) do
+            if not (activeFn() and alive()) then return false,"Stopped" end
+            AL.streamAt(seed)
+            for _,guard in ipairs(AL.liveTagged("BellonaRoyalGuard")) do
+                local id=guard:GetAttribute("GuardId")
+                if guard:GetAttribute("State")~="Default" or (bellonaState().RoyalGuards or {})[id] then continue end
+                local pr=guard:FindFirstChildWhichIsA("ProximityPrompt",true)
+                if not pr or not pr.Enabled then continue end
+                local tool
+                if id=="Guard3" and ml.countItem("Royal Helmet")>0 then tool="Royal Helmet"
+                elseif id=="Guard2" then
+                    for _,name in ipairs({"Cracked Aegis Shard","Shattered Aegis Shard","Sunken Aegis Shard","Bloodied Aegis Shard","Legionnaire Aegis Shard"}) do if ml.countItem(name)>0 then tool=name break end end
+                end
+                alSetAction("Wrath of Olympus","Bellona · "..tostring(id),tool and ("Holding "..tool.." for the guard") or "Checking the guard's native quest prerequisites")
+                local ok,why=AL.nativePrompt(pr,tool,activeFn)
+                if not ok then blockers[#blockers+1]=tostring(why) end
+                task.wait(0.5)
+            end
+        end
+        if readPdr("WrathOfOlympus.DivineSealsBroken.Bellona")==true then return true,"Server confirmed the Bellona seal" end
+        local bs=bellonaState()
+        local missing={}
+        for _,id in ipairs({"Fishing","WarSurge","Lamprey"}) do if not (bs.ShieldFragments or {})[id] then missing[#missing+1]=id end end
+        if #missing>0 or not (bs.RoyalGuards or {}).Guard1 then
+            local target=(#missing==1 and missing[1]=="Lamprey") and {"Legionnaire Lamprey"} or {}
+            alSetAction("Wrath of Olympus","Bellona · Fishing","Waiting for native fishing drops / War Surge: "..table.concat(missing,", "))
+            local ok,why=ml.startFishingAt(target,{"Bellona's Frenzy of War"},false,state,activeFn)
+            if not ok then return false,"Bellona fishing prerequisite: "..tostring(why) end
+            local before=countTblTrue(bs.ShieldFragments)
+            local deadline=os.clock()+30
+            repeat
+                task.wait(0.25)
+                ml.checkOxygenAndSafety(activeFn,"Bellona's Frenzy of War")
+                ml.fishingWatchdogTick(activeFn,"Bellona's Frenzy of War")
+            until not activeFn() or not alive() or countTblTrue(bellonaState().ShieldFragments)>before
+                or questShared:GetState(player,"Bellona_Guard1")==3 or os.clock()>deadline
+            ml.stopFishingAndSell()
+        end
+        bs=bellonaState()
+        return readPdr("WrathOfOlympus.DivineSealsBroken.Bellona")==true,string.format("Server confirmed swords %d/5, rack %d/5, fragments %d/5, helmet %s. %s",countTblTrue(bs.SwordsCollected),tonumber(bs.SwordsPlaced) or 0,countTblTrue(bs.ShieldFragments),tostring(bs.HelmetCollected==true),#blockers>0 and blockers[1] or "Remaining guard / War Surge / Lamprey prerequisites will resume on the next pass")
+    end
+
     local function scanAllLayers()
         local ml=getML()
         local totalLayers,doneLayers=0,0
@@ -19197,10 +19393,10 @@ local okAL,errAL=pcall(function()
         -- 2. Mariana's Veil
         local hasSub=questShared and questShared:GetState(player,"MarianasEntry")==4
         local mGate=readPdr("MarianasAwakening.GateOpened")==true
-        local mv1=track(hasSub==true)
-        local mv2=track(mGate or (ml and ml.ownsRod and ml.ownsRod("Challenger's Rod")))
-        local mv3=track(mGate or (ml and ml.ownsRod and ml.ownsRod("Rod Of The Zenith")))
-        local mv4=track(mGate)
+        local mv1=hasSub==true
+        local mv2=mGate or (ml and ml.ownsRod and ml.ownsRod("Challenger's Rod"))
+        local mv3=mGate or (ml and ml.ownsRod and ml.ownsRod("Rod Of The Zenith"))
+        local mv4=mGate
 
         -- 3. Cultist Lair
         local cEntry=track(readPdr("TerrapinExpansion.HasUnlockedInitialHiddenArea")==true)
@@ -19211,11 +19407,11 @@ local okAL,errAL=pcall(function()
         local cAmulet=track(readPdr("TerrapinExpansion.CraftedAmulet")==true)
 
         -- 4. The Deep
-        local deepSectors=countTblKeys(readPdr("TheDeep.Sectors"))
-        local deepCaps=countTblKeys(readPdr("TheDeep.DataCapsules"))
-        local d1=track(deepSectors>=1)
-        local d2=track(deepSectors>=2)
-        local d3=track(readPdr("TheDeep.CuskRewarded")==true or deepSectors>=3)
+        local deepSectors=countTblTrue(readPdr("TheDeep.Sectors"))
+        local deepCaps=countTblTrue(readPdr("TheDeep.DataCapsules"))
+        local d1=track(questShared and questShared:GetState(player,"Deep2_Descent")==4)
+        local d2=track(questShared and questShared:GetState(player,"Deep4_MasterRelay")==4)
+        local d3=track(questShared and questShared:GetState(player,"Deep5_Crevice")==4 and questShared:GetState(player,"DeepLyra3")==4)
 
         -- 5. Tidefall
         local tfTonic=track(readPdr("Tidefall.Entry.UnlockedAbyssalTonic")==true)
@@ -19263,38 +19459,12 @@ local okAL,errAL=pcall(function()
         if not ml then return false,"Masterline helper unavailable" end
         local s=scanAllLayers().olympus
         local function runBellona()
-            alSetAction("Wrath of Olympus","Layer 1 · Bellona","Collecting swords, fragments, helmet & running Royal Guard quests...")
-            if not safeTpPos(ml.AREA_COORDS["Bellona's Frenzy of War"]) then return false,"Bellona safe ground is not loaded; no layer interaction attempted" end
-            task.wait(0.6)
-            -- Collect misplaced swords, shield fragments, helmet, place swords on weapon rack!
-            local c1=interactTaggedPrompts("BellonaMisplacedSword",10,activeFn)
-            local c2=interactTaggedPrompts("BellonaShieldFragment",10,activeFn)
-            local c4=0
-            for _=1,5 do
-                if not (activeFn() and alive()) or (tonumber(bellonaState().SwordsPlaced) or 0)>=5 then break end
-                c4+=interactTaggedPrompts("BellonaWeaponRack",1,activeFn)
-                task.wait(0.5)
-            end
-            local c3=interactTaggedPrompts("BellonaHelmet",3,activeFn)
-            if ml.equipToolByName then ml.equipToolByName("Bellona Sword") end
-            interactTaggedPrompts("BellonaRoyalGuard",3,activeFn)
-            -- Run Bellona Royal Guard quests if available in questCatalog
-            if questShared and questCatalog and type(ml.runQuestRod)=="function" then
-                for _,qid in ipairs({"Bellona_Guard1","Bellona_Guard2","Bellona_Guard3"}) do
-                    if activeFn() and alive() and questCatalog[qid] and questShared:GetState(player,qid)~=4 then
-                        alSetAction("Wrath of Olympus","Layer 1 · Bellona","Running quest "..qid.."...")
-                        pcall(ml.runQuestRod,{name="Bellona Layer ("..qid..")",plan={qid},level=0},activeFn,state)
-                    end
-                end
-            end
-            local stateNow=bellonaState()
-            local complete=readPdr("WrathOfOlympus.DivineSealsBroken.Bellona")==true
-            return complete,string.format("Bellona server state: swords %d/5, rack %d/5, fragments %d/5, helmet %s; %s",countTblTrue(stateNow.SwordsCollected),tonumber(stateNow.SwordsPlaced) or 0,countTblTrue(stateNow.ShieldFragments),tostring(stateNow.HelmetCollected==true),complete and "seal confirmed" or "remaining prerequisites still required")
+            return AL.runBellona(activeFn,state)
         end
 
         local function runApollo()
             alSetAction("Wrath of Olympus","Layer 2 · Apollo","Solving Apollo Instrument & Mirror puzzles...")
-            safeTpPos(ml.AREA_COORDS["Apollo's Song of Light"])
+            if not safeTpPos(ml.AREA_COORDS["Apollo's Song of Light"]) then return false,"No safe loaded floor for Apollo's Song of Light" end
             task.wait(0.6)
             local instRF=net:FindFirstChild("RF/Apollo/Instrument")
             if instRF and readPdr("WrathOfOlympus.Apollo.InstrumentPuzzleCompleted")~=true then
@@ -19346,7 +19516,7 @@ local okAL,errAL=pcall(function()
                     local mid=m:GetAttribute("MirrorId")
                     if mid~=nil then
                         local pos=m:IsA("Model") and m:GetPivot().Position or (m:IsA("BasePart") and m.Position)
-                        if pos then safeTpPos(pos) end
+                        if pos and not safeTpPos(pos) then continue end
                         local okM,resM=pcall(function() return mirRF:InvokeServer(mid,true) end)
                         if okM then aligned+=1 end
                         task.wait(0.15)
@@ -19355,12 +19525,13 @@ local okAL,errAL=pcall(function()
                 end
                 if aligned>0 then alSetAction("Wrath of Olympus","Layer 2 · Apollo","Aligned "..aligned.." Apollo mirrors ✓") end
             end
-            return true,"Apollo layer puzzle pass complete"
+            local done=readPdr("WrathOfOlympus.DivineSealsBroken.Apollo")==true
+            return done,done and "Apollo seal confirmed" or "Apollo puzzle or seal prerequisites remain"
         end
 
         local function runPoseidon()
             alSetAction("Wrath of Olympus","Layer 3 · Poseidon","Checking Poseidon Storm of Floods seals & fish placers...")
-            safeTpPos(ml.AREA_COORDS["Poseidon's Storm of Floods"])
+            if not safeTpPos(ml.AREA_COORDS["Poseidon's Storm of Floods"]) then return false,"No safe loaded floor for Poseidon's Storm of Floods" end
             task.wait(0.6)
             local posPlaceRE=net:FindFirstChild("RE/PoseidonPuzzleService/PlaceFish")
             if posPlaceRE then
@@ -19368,7 +19539,7 @@ local okAL,errAL=pcall(function()
                     local reqFish=plcr:GetAttribute("RequiredFish") or plcr:GetAttribute("Fish") or plcr.Name
                     if type(reqFish)=="string" and ml.countItem(reqFish)>0 then
                         local pos=plcr:IsA("BasePart") and plcr.Position or (plcr:IsA("Model") and plcr:GetPivot().Position)
-                        if pos then safeTpPos(pos) end
+                        if pos and not safeTpPos(pos) then continue end
                         ml.equipToolByName(reqFish)
                         pcall(function() posPlaceRE:FireServer(plcr.Name) end)
                         task.wait(0.25)
@@ -19376,12 +19547,13 @@ local okAL,errAL=pcall(function()
                 end
             end
             interactTaggedPrompts("DivineSeal",3,activeFn)
-            return true,"Poseidon layer pass complete"
+            local done=readPdr("WrathOfOlympus.DivineSealsBroken.Poseidon")==true
+            return done,done and "Poseidon seal confirmed" or "Poseidon offerings or seal prerequisites remain"
         end
 
         local function runZeus()
             alSetAction("Wrath of Olympus","Layer 4 · Zeus","Checking Zeus Thunder of Chaos door & Electrifiable puzzle...")
-            safeTpPos(ml.AREA_COORDS["Zeus's Thunder of Chaos"])
+            if not safeTpPos(ml.AREA_COORDS["Zeus's Thunder of Chaos"]) then return false,"No safe loaded floor for Zeus's Thunder of Chaos" end
             task.wait(0.6)
             local zDoorRF=net:FindFirstChild("RF/ZeusPuzzle/GetDoorState")
             local zCheckRF=net:FindFirstChild("RF/ZeusPuzzle/CheckCode")
@@ -19394,12 +19566,13 @@ local okAL,errAL=pcall(function()
                 end
             end
             interactTaggedPrompts("Electrifiable",8,activeFn)
-            return true,"Zeus layer pass complete"
+            local done=readPdr("WrathOfOlympus.DivineSealsBroken.Zeus")==true
+            return done,done and "Zeus seal confirmed" or "Zeus puzzle prerequisites remain"
         end
 
         local function runHades()
             alSetAction("Wrath of Olympus","Layer 5 · Hades","Collecting Hades Wisps & unlocking Dark Gate...")
-            safeTpPos(ml.AREA_COORDS["Hades' Underworld of Indefinite"])
+            if not safeTpPos(ml.AREA_COORDS["Hades' Underworld of Indefinite"]) then return false,"No safe loaded floor for Hades' Underworld of Indefinite" end
             task.wait(0.6)
             local wispVis=workspace:FindFirstChild("HadesWispsVisual") or workspace:FindFirstChild("HadesWisps")
             local touched=0
@@ -19424,71 +19597,27 @@ local okAL,errAL=pcall(function()
                     task.wait(0.28)
                 end
             end
-            interactTaggedPrompts("DarkGateStatue",6,activeFn)
-            return true,"Hades layer pass complete (wisps swept: "..touched..")"
+            interactTaggedPrompts("HadesStatue",6,activeFn)
+            local done=readPdr("WrathOfOlympus.DivineSealsBroken.Hades")==true
+            return done,"Hades seal confirmed: "..tostring(done).."; wisps visited: "..touched
         end
 
         local want=string.lower(tostring(targetGod or ""))
-        if want:find("bellona",1,true) or (want=="" and not s.bellona) then return runBellona() end
-        if want:find("apollo",1,true) or (want=="" and not s.apollo) then return runApollo() end
-        if want:find("poseidon",1,true) or (want=="" and not s.poseidon) then return runPoseidon() end
-        if want:find("zeus",1,true) or (want=="" and not s.zeus) then return runZeus() end
-        if want:find("hades",1,true) or (want=="" and not s.hades) then return runHades() end
-        if want:find("fissure",1,true) or s.hades then
-            local gpRE=net:FindFirstChild("RE/GodbreakerPortal/Teleport")
-            if gpRE then pcall(function() gpRE:FireServer() end) end
-            safeTpPos(ml.AREA_COORDS["Olympian Fissure"])
-            return true,"Olympian Fissure reached ✓"
+        local stages={{key="bellona",done=s.bellona,run=runBellona},{key="apollo",done=s.apollo,run=runApollo},{key="poseidon",done=s.poseidon,run=runPoseidon},{key="zeus",done=s.zeus,run=runZeus},{key="hades",done=s.hades,run=runHades}}
+        local limit=#stages
+        for i,stage in ipairs(stages) do if want:find(stage.key,1,true) then limit=i break end end
+        for i=1,limit do
+            if not (activeFn() and alive()) then return false,"Stopped" end
+            if not stages[i].done then return stages[i].run() end
         end
-        return true,"All Wrath of Olympus layers checked ✓"
+        return true,"All required Olympus seals are confirmed by the server"
     end
 
     -- Solver 2: Mariana's Veil (Volcanic Vents -> Challenger's Deep -> Abyssal Zenith -> Calm Zone -> Veil)
     local function solveMarianaLayer(activeFn,state)
-        local support=getgenv().SNHubProgression
-        if support then
-            local ready,why=support.EnsureGear("Volcanic Vents",activeFn)
-            if not ready then return false,why end
-        end
-        local ml=getML()
-        if not ml then return false,"Masterline helper unavailable" end
-        alSetAction("Mariana's Veil","Layers 1-5","Equipping Diving Gear, Submarine parts & Calm Zone Podium fish...")
-        if AL.buyGear and type(ml.ensureGearOwnedAndEquipped)=="function" then
-            ml.ensureGearOwnedAndEquipped({{name="Advanced Diving Gear",fallback="Basic Diving Gear",mode="Oxygen"}},activeFn,state)
-        end
-        if questShared and questCatalog and questCatalog["MarianasEntry"] and questShared:GetState(player,"MarianasEntry")~=4 then
-            alSetAction("Mariana's Veil","Layer 1 · Dr. Glimmerfin","Completing MarianasEntry Submarine quest...")
-            if type(ml.runQuestRod)=="function" then
-                pcall(ml.runQuestRod,{name="Mariana's Veil Submarine",plan={"MarianasEntry"},level=0},activeFn,state)
-            end
-        end
-        local subPlaceRE=net:FindFirstChild("RE/SubmarineCraftService/PlacePart")
-        if subPlaceRE then
-            for _,partName in ipairs({"Windows","Metal Panels","Back Fins","Side Fins","Submarine Top"}) do
-                if ml.countItem(partName)>0 then pcall(function() subPlaceRE:FireServer(partName) end) task.wait(0.15) end
-            end
-        end
-        local podRE=net:FindFirstChild("RE/MarianaPodiumService/Place")
-        if podRE then
-            safeTpPos(ml.AREA_COORDS["Calm Zone"])
-            task.wait(0.5)
-            for _,pod in ipairs(CollectionService:GetTagged("MarianaPodium")) do
-                for _,fName in ipairs({"Magma Leviathan","Frozen Leviathan","Crowned Anglerfish"}) do
-                    if ml.countItem(fName)>0 then
-                        local pos=pod:IsA("Model") and pod:GetPivot().Position or (pod:IsA("BasePart") and pod.Position)
-                        if pos then safeTpPos(pos) end
-                        ml.equipToolByName(fName)
-                        pcall(function() podRE:FireServer(pod.Name) end)
-                        task.wait(0.25)
-                    end
-                end
-            end
-        end
-        if readPdr("MarianasAwakening.GateOpened")~=true and type(getgenv().SNHubAutoScylla)=="table" and type(getgenv().SNHubAutoScylla.run)=="function" then
-            alSetAction("Mariana's Veil","Layer 5 · Scylla Minigame","Running Auto Scylla Crossbow unlock minigame...")
-            pcall(getgenv().SNHubAutoScylla.run,activeFn)
-        end
-        return true,"Mariana's Veil layers synced ✓"
+        local trials=getgenv().SNHubMarianaTrials
+        if not trials then return false,"Mariana Trials is still loading in the Missions tab" end
+        return trials.runPass(activeFn)
     end
 
     -- Solver 3: Cultist Lair (Entry -> Hall of Whispers -> Passage of Oaths -> The Sanctum)
@@ -19502,7 +19631,7 @@ local okAL,errAL=pcall(function()
             end
         end
         alSetAction("Cultist Lair","Layers 2-4 · Whispers / Oaths / Sanctum","Collecting Varn Notes, lighting Sythra Lanterns & Eldran Markings...")
-        safeTpPos(ml.AREA_COORDS["Cultist Lair"])
+        if not safeTpPos(ml.AREA_COORDS["Cultist Lair"]) then return false,"No safe loaded floor for Cultist Lair" end
         task.wait(0.6)
         local acted=0
         local wfScan=workspace:FindFirstChild("world") or workspace
@@ -19513,7 +19642,7 @@ local okAL,errAL=pcall(function()
                 if nm:find("note",1,true) or nm:find("lantern",1,true) or nm:find("marking",1,true) or nm:find("lever",1,true) or nm:find("amulet",1,true) then
                     local pos=d.Parent and (d.Parent:IsA("BasePart") and d.Parent.Position or (d.Parent:IsA("Model") and d.Parent:GetPivot().Position))
                     if pos and (pos-ml.AREA_COORDS["Cultist Lair"]).Magnitude<750 then
-                        safeTpPos(pos)
+                        if not safeTpPos(pos) then continue end
                         pcall(activatePrompt,d)
                         if type(fireproximityprompt)=="function" then pcall(fireproximityprompt,d) end
                         acted+=1
@@ -19522,7 +19651,8 @@ local okAL,errAL=pcall(function()
                 end
             end
         end
-        return true,"Cultist Lair pass complete (interactions: "..acted..")"
+        local done=readPdr("TerrapinExpansion.UnlockedSanctum")==true and readPdr("TerrapinExpansion.CraftedAmulet")==true
+        return done,"Cultist completion confirmed: "..tostring(done).."; interactions: "..acted
     end
 
     -- Solver 4: The Deep (Outer Deep -> Lower Deep -> Gloomy Crevice)
@@ -19627,7 +19757,7 @@ local okAL,errAL=pcall(function()
             ml.ensureGearOwnedAndEquipped({{name="Abyssal Tonic",mode="Tonic",consumable=true,optional=true}},activeFn,state)
         end
         if readPdr("Tidefall.Obelisks.GateOpen")~=true then
-            safeTpPos(ml.AREA_COORDS["Tidefall"])
+            if not safeTpPos(ml.AREA_COORDS["Tidefall"]) then return false,"No safe loaded floor for Tidefall" end
             task.wait(0.5)
             local wfScan=workspace:FindFirstChild("world") or workspace
         for _,d in ipairs(wfScan:GetDescendants()) do
@@ -19637,7 +19767,7 @@ local okAL,errAL=pcall(function()
                     if nm:find("obelisk",1,true) or nm:find("thalassar",1,true) then
                         local pos=d.Parent and (d.Parent:IsA("BasePart") and d.Parent.Position or (d.Parent:IsA("Model") and d.Parent:GetPivot().Position))
                         if pos and (pos-ml.AREA_COORDS["Tidefall"]).Magnitude<900 then
-                            safeTpPos(pos)
+                            if not safeTpPos(pos) then continue end
                             pcall(activatePrompt,d)
                             task.wait(0.25)
                         end
@@ -19645,7 +19775,8 @@ local okAL,errAL=pcall(function()
                 end
             end
         end
-        return true,"Tidefall layer pass complete ✓"
+        local done=readPdr("Tidefall.ThalassarRuin.DoorOpened")==true
+        return done,done and "Tidefall door confirmed open" or "Tidefall tonic, obelisks or door prerequisites remain"
     end
 
     -- Solver 6: Northern Expedition (Winter Cloak + Oxygen Tank -> 5 Mountain Layers + Levers/Buttons)
@@ -19664,20 +19795,21 @@ local okAL,errAL=pcall(function()
             if not (activeFn() and alive()) then break end
             local pos=ml.AREA_COORDS[loc]
             if pos then
-                safeTpPos(pos)
+                if not safeTpPos(pos) then continue end
                 task.wait(0.45)
                 for _,tag in ipairs({"PuzzleButton","FrozenLeverPuzzle","NorthFinalPuzzle"}) do
                     acted+=interactTaggedPrompts(tag,4,activeFn)
                 end
             end
         end
-        return true,"Northern Expedition layer pass complete (buttons/levers: "..acted..")"
+        local done=ml.ownsRod and ml.ownsRod("Heaven's Rod")==true
+        return done,"Northern reward confirmed: "..tostring(done).."; interactions: "..acted
     end
 
     local function ensureLayerForLocation(locName,activeFn,state)
         local low=string.lower(tostring(locName or ""))
         local cdKey="loc:"..low
-        if (AL.layerCooldown[cdKey] or 0)>os.clock() then return true,"layer recently checked" end
+        if (AL.layerCooldown[cdKey] or 0)>os.clock() then return false,"Layer prerequisite retry is cooling down" end
         AL.layerCooldown[cdKey]=os.clock()+90
         if low:find("bellona",1,true) or low:find("apollo",1,true) or low:find("poseidon's storm",1,true) or low:find("zeus's thunder",1,true) or low:find("hades",1,true) or low:find("olympian",1,true) then
             return solveOlympusLayer(locName,activeFn,state)
@@ -19709,12 +19841,11 @@ local okAL,errAL=pcall(function()
                 if not ran then table.insert(blockers,name..": "..tostring(ok))
                 elseif not ok then table.insert(blockers,name..": "..tostring(why)) end
             end
-            attempt("Northern",not st.northern.cloak,function() return solveNorthernLayer(activeFn,state) end)
-            attempt("Mariana",not st.mariana.gate,function() return solveMarianaLayer(activeFn,state) end)
-            attempt("Tidefall",not st.tidefall.obelisk,function() return solveTidefallLayer(activeFn,state) end)
-            attempt("Cultist",not st.cultist.sanctum,function() return solveCultistLayer(activeFn,state) end)
-            attempt("The Deep",not st.deep.cusk,function() return solveDeepLayer(activeFn,state) end)
             attempt("Olympus",not st.olympus.hades,function() return solveOlympusLayer("",activeFn,state) end)
+            attempt("The Deep",not st.deep.cusk,function() return solveDeepLayer(activeFn,state) end)
+            attempt("Cultist",not st.cultist.amulet,function() return solveCultistLayer(activeFn,state) end)
+            attempt("Tidefall",not st.tidefall.thalassar,function() return solveTidefallLayer(activeFn,state) end)
+            attempt("Northern",not st.northern.glacial,function() return solveNorthernLayer(activeFn,state) end)
             local after=scanAllLayers()
             local complete=after.done==after.total
             return complete,complete and "All layer checkpoints are confirmed" or (#blockers>0 and table.concat(blockers," | ") or "Layer prerequisites remain; continue from confirmed state")
@@ -19741,10 +19872,12 @@ local okAL,errAL=pcall(function()
         AL.serial+=1
         local mySer=AL.serial
         if not on then
+            local ml=getML()
+            if ml and ml.stopFishingAndSell then ml.stopFishingAndSell(true) end
             alSetAction(AL.selectedChain,"Stopped","Auto Layer turned OFF.")
             return
         end
-        for _,fn in ipairs({"AutoEvent","AutoSpear","AutoHarpoon","AutoFishing","AutoMasterlineRod"}) do
+        for _,fn in ipairs({"AutoEvent","AutoSpear","AutoHarpoon","AutoFishing","AutoMasterlineRod","AutoMarianaTrials","FastLevelFarm","TopCoinFarm"}) do
             local fl=SN.Flags[fn]
             if fl and fl:Get() then pcall(function() fl:Set(false) end) end
         end
@@ -19752,6 +19885,7 @@ local okAL,errAL=pcall(function()
             local ml=getML()
             local state=(ml and type(ml.scanState)=="function") and ml.scanState() or nil
             local ran,completed,msg=pcall(runLayerChain,AL.selectedChain,active,state)
+            if not active() or AL.serial~=mySer then return end
             scanAllLayers()
             if not ran then msg=tostring(completed) completed=false end
             alSetAction(AL.selectedChain,completed and "Confirmed Progress" or "Waiting for Prerequisite",tostring(msg))
@@ -19781,14 +19915,16 @@ local okAL,errAL=pcall(function()
         local dest=map[AL.selectedChain] or "Bellona's Frenzy of War"
         local pos=ml.AREA_COORDS[dest]
         if pos then
-            safeTpPos(pos)
-            alSetAction(AL.selectedChain,dest,"Teleported safely to "..dest)
+            local moved=safeTpPos(pos)
+            alSetAction(AL.selectedChain,dest,moved and ("Teleported safely to "..dest) or "No verified dry floor; teleport cancelled")
         end
     end})
     alStat:CreateParagraph({Title="Auto Layer Guide",Content="• Automatically detects live layer progress from PlayerDataReplicator.\n• Solves Wrath of Olympus (Bellona swords/fragments/guards, Apollo instruments/mirrors, Poseidon, Zeus, Hades wisps), Mariana's Veil (Submarine + Podium), Cultist Lair (Foggy Night + Notes/Lanterns), The Deep, Tidefall (Lost Diver + Abyssal Tonic + Obelisks), and Northern Expedition.\n• Integrated seamlessly with Auto Masterline Rod whenever a locked layer blocks Bestiary or Rod Journal progress."})
 
     getgenv().SNHubAutoLayer={
         scan=scanAllLayers,
+        nativePrompt=AL.nativePrompt,
+        runBellona=AL.runBellona,
         runChain=runLayerChain,
         unlockForLocation=ensureLayerForLocation,
         solveOlympus=solveOlympusLayer,
@@ -19802,6 +19938,425 @@ local okAL,errAL=pcall(function()
 end)
 if not okAL then warn("[SN] Auto Layer Module: "..tostring(errAL)) end
 end)();
+
+-- Native Mariana progression: inventory/quest feedback is authoritative.
+(function()
+local tab=mobileSupport.tabs.Quest
+if not tab then return end
+local card=tab:CreateSection("Auto Mariana's Veil Trials",1)
+local status=card:CreateLabel("Mariana Trials: Ready")
+local detail=card:CreateParagraph({Title="Live Mariana Stage",Content="Entry quest -> Heat / Ice / Deep upgrades -> fish offerings -> chess -> Scylla"})
+local MT={busy=false,connections={},serial=0}
+if getgenv().SNHubMarianaTrials and getgenv().SNHubMarianaTrials.stop then getgenv().SNHubMarianaTrials.stop() end
+local saved=getgenv().SNHubMarianaTrialState or {}
+getgenv().SNHubMarianaTrialState=saved
+local stages={
+    {name="Volcanic Vents",anchors={Vector3.new(-3494,-2261,3858),Vector3.new(-3420,-2275,3765)},suit="Glimmerfin Suit Lvl 1"},
+    {name="Challenger's Deep",anchors={Vector3.new(732,-3367,-1628)},suit="Glimmerfin Suit Lvl 2"},
+    {name="Abyssal Zenith",anchors={Vector3.new(-12932,-11004,109),Vector3.new(-13672,-11035,353)},suit="Glimmerfin Suit Lvl 3"},
+}
+local fishOfferings={"Crowned Anglerfish","Frozen Leviathan","Magma Leviathan"}
+local function api() return getgenv().SNHubMasterlineML end
+local function running(active) return alive() and (type(active)~="function" or active()) end
+local function report(stage,message)
+    saved.stage=stage saved.message=tostring(message)
+    status:SetText("Mariana Trials · "..stage..": "..tostring(message))
+    detail:SetContent("Stage: "..stage.."\n"..tostring(message))
+end
+local function cache()
+    local ok,root=pcall(function() return mobileSupport.requireIsolated(RS.client.modules.legacyLocalPlayerData).fetch() end)
+    return ok and root and root:FindFirstChild("Cache") or nil
+end
+local function valuesOf(container)
+    local out={}
+    if container and container:IsA("StringValue") then
+        for _,name in ipairs(string.split(container.Value,".")) do if name~="" then out[name]=true end end
+    end
+    return out
+end
+local function podiumValues(name)
+    local c=cache()
+    local folder=c and c:FindFirstChild("MarianaPodium")
+    return valuesOf(folder and folder:FindFirstChild(name))
+end
+local function controller(name)
+    local ok,value=pcall(function() return mobileSupport.requireIsolated(RS.client.content.firstsea[name]) end)
+    return ok and value or nil
+end
+local function liveTagged(tag)
+    local out={}
+    for _,v in ipairs(CollectionService:GetTagged(tag)) do if v:IsDescendantOf(workspace) then out[#out+1]=v end end
+    return out
+end
+local function position(v)
+    if v:IsA("Attachment") then return v.WorldPosition end
+    if v:IsA("BasePart") then return v.Position end
+    if v:IsA("Model") then return v:GetPivot().Position end
+end
+local function moveToPrompt(pr)
+    local p=position(pr.Parent)
+    if not p then return false,"Prompt has no native position" end
+    safeRequestStream(p,0.35)
+    local n=mobileSupport.navigation
+    local floor=n.findDryFloor(p,{radius=math.max(4,math.min(12,pr.MaxActivationDistance-2)),drop=20})
+    if not floor then return false,"No clear dry floor at the objective" end
+    local stand=floor+Vector3.new(0,n.rootHeight(),0)
+    if (stand-p).Magnitude>pr.MaxActivationDistance-0.3 then return false,"Objective is outside dry interaction range" end
+    return n.moveRoot(stand,p)
+end
+local function activate(pr)
+    local moved,why=moveToPrompt(pr)
+    if not moved then return false,why end
+    if not pr.Enabled then return false,"Native prompt is not ready" end
+    return activatePrompt(pr)
+end
+local function locateStation(stage)
+    local function find()
+        for _,v in ipairs(liveTagged("MarianaPodium")) do if v.Name==stage.name then return v end end
+    end
+    local station=find()
+    if station then return station end
+    for _,point in ipairs(stage.anchors) do
+        safeRequestStream(point,0.8)
+        local deadline=os.clock()+1.5
+        repeat task.wait(0.1) station=find() until station or not alive() or os.clock()>deadline
+        if station then return station end
+    end
+end
+local function normalize(s) return tostring(s):lower():gsub("[^%w]","") end
+local function collectWorldItem(name,active)
+    local ml=api()
+    local wanted=normalize(name)
+    local world=workspace:FindFirstChild("world")
+    for _,pr in ipairs(world and world:GetDescendants() or {}) do
+        if not running(active) then return false,"Stopped" end
+        if pr:IsA("ProximityPrompt") and pr.Enabled then
+            local matches=normalize(pr.ObjectText)==wanted
+            local a=pr.Parent
+            for _=1,4 do
+                if not a then break end
+                if normalize(a.Name)==wanted or normalize(a:GetAttribute("ItemName"))==wanted then matches=true end
+                a=a.Parent
+            end
+            if matches then
+                local required=pr:GetAttribute("RequiredTool") or (pr.Parent and pr.Parent:GetAttribute("RequiredTool"))
+                if required and not ml.equipToolByName(required) then return false,"Required tool unavailable: "..tostring(required) end
+                local ok,why=activate(pr)
+                if not ok then return false,why end
+                local deadline=os.clock()+3
+                repeat task.wait(0.1) until ml.countItem(name)>0 or not running(active) or os.clock()>deadline
+                return ml.countItem(name)>0,"Native collection has not confirmed "..name
+            end
+        end
+    end
+    return false,"No loaded collection prompt for "..name
+end
+local function acquire(name,loc,active)
+    local ml=api()
+    if ml.countItem(name)>0 then return true end
+    if name=="Anglers Lantern" then
+        local got=collectWorldItem(name,active)
+        if got then return true end
+        local food=ml.countItem("Orca")>0 and "Orca" or (ml.countItem("The Kraken")>0 and "The Kraken" or nil)
+        if not food then
+            local ok,why=ml.startFishingAt({"Orca"},{"Orcas Pool"},false,nil,active)
+            return false,ok and "Fishing an Orca for the native anglerfish feeding trial" or why
+        end
+        ml.equipToolByName(food)
+        local world=workspace:FindFirstChild("world")
+        for _,pr in ipairs(world and world:GetDescendants() or {}) do
+            if pr:IsA("ProximityPrompt") and pr.Enabled and (pr.ObjectText.." "..pr.ActionText):lower():find("feed",1,true) then
+                local p=position(pr.Parent)
+                local ref=ml.AREA_COORDS["Abyssal Zenith"]
+                if p and ref and (p-ref).Magnitude<1400 then
+                    local ok,why=activate(pr)
+                    if not ok then return false,why end
+                    task.wait(0.5)
+                    return collectWorldItem(name,active)
+                end
+            end
+        end
+        return false,"Waiting for the native anglerfish feeding prompt"
+    end
+    if library and library.fish and library.fish[name] then
+        report(loc,"Gathering required fish: "..name)
+        local ok,why=ml.startFishingAt({name},{loc},false,nil,active)
+        if not ok then return false,why end
+        local deadline=os.clock()+120
+        repeat
+            task.wait(0.25)
+            ml.checkOxygenAndSafety(active,"Mariana Trials")
+            if type(ml.fishingWatchdogTick)=="function" then ml.fishingWatchdogTick(active,loc) end
+        until ml.countItem(name)>0 or not running(active) or os.clock()>deadline
+        if autoFishingToggle:Get() then autoFishingToggle:Set(false) end
+        return ml.countItem(name)>0,"Required fish not confirmed yet: "..name
+    end
+    return collectWorldItem(name,active)
+end
+function MT.snapshot()
+    local c=cache()
+    local chess=controller("ChessMinigameController")
+    local offerings=valuesOf(c and c:FindFirstChild("Podiums"))
+    local upgrades={}
+    for _,s in ipairs(stages) do upgrades[s.name]=podiumValues(s.name) end
+    return {entry=questShared and questShared:GetState(player,"MarianasEntry"),upgrades=upgrades,offerings=offerings,chessOpen=chess and chess.gateOpened==true,bossConfirmed=saved.bossConfirmed==true,stage=saved.stage,message=saved.message}
+end
+function MT.gatherEntry(active)
+    local ml=api()
+    local state=ml.scanState()
+    local fish=table.clone(state.missingByLoc.Roslit or {})
+    local ranks={Trash=0,Common=1,Uncommon=2,Unusual=3,Rare=4,Legendary=5,Mythical=6,Exotic=7}
+    local support=getgenv().SNHubProgression
+    local function rank(name)
+        local d=library and library.fish and library.fish[name]
+        return (support and support.Method(name)~="Rod" and 100 or 0)+(ranks[d and d.Rarity] or 20)
+    end
+    table.sort(fish,function(a,b) local ra,rb=rank(a),rank(b) if ra~=rb then return ra<rb end return a<b end)
+    local target=fish[1]
+    if not target then return false,"Waiting for the native Roslit bestiary objective to update" end
+    report("Entry","Discovering "..target.." in Roslit Bay for Glimmerfin's Test")
+    local ok,why=ml.startFishingAt({target},{"Roslit"},false,state,active)
+    if not ok then return false,why end
+    local before=questShared:GetObjectiveValue(player,"MarianasEntry",1)
+    local deadline=os.clock()+120
+    local bestiary=mobileSupport.requireIsolated(RS.shared.modules.Bestiary)
+    repeat
+        task.wait(0.25)
+        ml.checkOxygenAndSafety(active,"Roslit")
+        if type(ml.fishingWatchdogTick)=="function" then ml.fishingWatchdogTick(active,"Roslit") end
+        if support then local safe,message=support.Tick(active) if not safe then ml.stopFishingAndSell() return false,message end end
+    until not running(active) or questShared:GetState(player,"MarianasEntry")~=2
+        or bestiary:IsFishDiscovered(player,target,false) or os.clock()>deadline
+    ml.stopFishingAndSell()
+    if not running(active) then return false,"Stopped" end
+    local now=questShared:GetObjectiveValue(player,"MarianasEntry",1)
+    return false,"Roslit discovery progress: "..tostring(now).." / 50 (was "..tostring(before).."); the next pass resumes from server progress"
+end
+function MT.upgrade(stage,active)
+    local ml=api()
+    local station=locateStation(stage)
+    if not station then return false,"Native upgrade station is not loaded: "..stage.name end
+    local resources=station:GetAttribute("Resources")
+    if type(resources)~="string" or resources=="" then return false,"Station resource metadata is unavailable" end
+    for _,item in ipairs(string.split(resources,".")) do
+        if not running(active) then return false,"Stopped" end
+        if not podiumValues(stage.name)[item] then
+            local have,why=acquire(item,stage.name,active)
+            if not have then return false,why end
+            station=locateStation(stage)
+            if not station then return false,"Upgrade station unloaded during gathering" end
+            if not ml.equipToolByName(item) then return false,"Required item did not equip: "..item end
+            local pr=station:FindFirstChildWhichIsA("ProximityPrompt",true)
+            if not pr then return false,"Upgrade station prompt unavailable" end
+            local readyUntil=os.clock()+1.5
+            repeat task.wait(0.1) until pr.Enabled or not running(active) or os.clock()>readyUntil
+            local ok,why=activate(pr)
+            if not ok then return false,why end
+            local deadline=os.clock()+4
+            repeat task.wait(0.1) until podiumValues(stage.name)[item] or not running(active) or os.clock()>deadline
+            if not podiumValues(stage.name)[item] then return false,"Server has not confirmed the offering: "..item end
+        end
+    end
+    return true,"Native upgrade offerings confirmed: "..stage.name
+end
+function MT.offerFish(active)
+    local ml=api()
+    for _,name in ipairs(fishOfferings) do
+        local snapshot=MT.snapshot()
+        if not snapshot.offerings[name] then
+            local loc=name=="Magma Leviathan" and "Volcanic Vents" or name=="Frozen Leviathan" and "Challenger's Deep" or "Abyssal Zenith"
+            local got,why=acquire(name,loc,active)
+            if not got then return false,why end
+            safeRequestStream(Vector3.new(-4326,-11176,4060),0.8)
+            local native=controller("ChessMinigameFishPodiumController")
+            local data=native and native.podiumData and native.podiumData[name]
+            local model=data and data.podiumModel
+            if not model then return false,"Native fish podium has not streamed: "..name end
+            if not ml.equipToolByName(name) then return false,"Cannot hold offering fish: "..name end
+            local pr=model:FindFirstChildWhichIsA("ProximityPrompt",true)
+            if not pr then return false,"Fish podium prompt is unavailable" end
+            local ok,why=activate(pr)
+            if not ok then return false,why end
+            local deadline=os.clock()+4
+            repeat task.wait(0.1) until MT.snapshot().offerings[name] or (data and data.placed) or not running(active) or os.clock()>deadline
+            if not MT.snapshot().offerings[name] and not data.placed then return false,"Server has not accepted "..name end
+        end
+    end
+    return true
+end
+function MT.solveChess(active)
+    safeRequestStream(Vector3.new(-4326,-11176,4060),0.8)
+    local chess=controller("ChessMinigameController")
+    if not chess then return false,"Native chess controller unavailable" end
+    if chess.gateOpened then return true,"Chess gate already open" end
+    local offerings=MT.snapshot().offerings
+    local podium=controller("ChessMinigameFishPodiumController")
+    for _,name in ipairs(fishOfferings) do
+        if not offerings[name] and not (podium and podium.podiumData[name] and podium.podiumData[name].placed) then
+            return false,"The native fish offering is still required: "..name
+        end
+    end
+    local deadline=os.clock()+58
+    for index=1,4 do
+        local data=chess.pieceData and chess.pieceData[index]
+        if not (data and data.pieceModel) then return false,"Chess piece not streamed: "..index end
+        local direction=-1
+        local seen={}
+        while running(active) and os.clock()<deadline and not data.lastIsCorrect and not chess.gateOpened do
+            local model=data.pieceModel
+            local pivot=model:GetPivot()
+            local wanted=pivot.Position+pivot.RightVector*direction*5
+            local floor=mobileSupport.navigation.findDryFloor(wanted,{exclude={model},radius=4,drop=10})
+            if not floor then direction=-direction floor=mobileSupport.navigation.findDryFloor(pivot.Position+pivot.RightVector*direction*5,{exclude={model},radius=4,drop=10}) end
+            if not floor then return false,"No safe standing space beside chess piece "..index end
+            local ok,why=mobileSupport.navigation.moveRoot(floor+Vector3.new(0,mobileSupport.navigation.rootHeight(),0),pivot.Position)
+            if not ok then return false,why end
+            local pr=model:FindFirstChildWhichIsA("ProximityPrompt",true)
+            if not pr then return false,"Native chess prompt unavailable" end
+            local old=data.position
+            local ready=os.clock()+1
+            repeat task.wait(0.05) until pr.Enabled or not running(active) or os.clock()>ready
+            if pr.Enabled then activatePrompt(pr) end
+            local step=os.clock()+1.1
+            repeat task.wait(0.05) until data.position~=old or data.lastIsCorrect or chess.gateOpened or not running(active) or os.clock()>step
+            if data.position==old or seen[data.position] then direction=-direction end
+            seen[data.position]=true
+            task.wait(0.5)
+        end
+        if not data.lastIsCorrect and not chess.gateOpened then return false,"Chess trial timer expired; the next pass will resume from server state" end
+    end
+    return chess.gateOpened==true,chess.gateOpened and "Server confirmed chess gate opened" or "Waiting for server chess gate acknowledgement"
+end
+local fight=eventsFolder and eventsFolder:FindFirstChild("setFightState")
+if fight then MT.connections[#MT.connections+1]=fight.OnClientEvent:Connect(function(on)
+    if not alive() then return end
+    if on then saved.fightEnteredAt=os.clock()
+    elseif saved.fightEnteredAt then saved.fightEndedAt=os.clock() end
+end) end
+function MT.enterVeil(active)
+    local native=mobileSupport.requireIsolated(RS.client.modules.scylla)
+    if native.inFight then return true end
+    safeRequestStream(Vector3.new(-4326,-11176,4060),0.8)
+    for _,zone in ipairs(liveTagged("MarianaTeleportZone")) do
+        local target=zone:GetAttribute("TargetName")
+        local name=string.lower(tostring(target or ""))
+        if target and (name:find("forsaken",1,true) or name:find("scylla",1,true) or name:find("veil",1,true)) then
+            local n=mobileSupport.navigation
+            local floor=n.findDryFloor(zone.Position,{radius=20,drop=28})
+            if not floor then return false,"No verified floor beside the native Veil portal" end
+            local moved,why=n.moveRoot(floor+Vector3.new(0,n.rootHeight(),0),zone.Position)
+            if not moved then return false,why end
+            local remote=net:FindFirstChild("RF/MarianasVeil/Teleport")
+            if not remote then return false,"Native Mariana portal remote is unavailable" end
+            local accepted=remote:InvokeServer(target)
+            if accepted==false then return false,"The server rejected the native Veil portal" end
+            local deadline=os.clock()+5
+            repeat task.wait(0.1) until native.inFight or not running(active) or os.clock()>deadline
+            return native.inFight==true,"Waiting for the server to start the Scylla trial"
+        end
+    end
+    return false,"The native Veil portal has not streamed or unlocked yet"
+end
+function MT.runPass(active)
+    if MT.busy then return false,"Mariana progression is already running" end
+    MT.busy=true
+    local ok,done,why=pcall(function()
+        local ml=api()
+        if not ml then return false,"Masterline routing is unavailable" end
+        if questShared and questShared:GetState(player,"MarianasEntry")~=4 then
+            report("Entry","Completing Dr. Glimmerfin's native Roslit Bay bestiary quest")
+            if questShared:GetState(player,"MarianasEntry")==2 then return MT.gatherEntry(active) end
+            local function findDoctor()
+                for _,v in ipairs(liveTagged("DrGlimmerfin")) do return v end
+                local npcs=workspace:FindFirstChild("world") and workspace.world:FindFirstChild("npcs")
+                for _,v in ipairs(npcs and npcs:GetChildren() or {}) do if normalize(v.Name)=="drglimmerfin" then return v end end
+            end
+            local npc=findDoctor()
+            if not npc then
+                local zones=workspace:FindFirstChild("zones") and workspace.zones:FindFirstChild("player")
+                for _,zone in ipairs(zones and zones:GetChildren() or {}) do
+                    if zone.Name=="Veil Research Platform" and zone:IsA("BasePart") then
+                        safeRequestStream(zone.Position+Vector3.new(0,8,0),0.8)
+                        local deadline=os.clock()+3
+                        repeat task.wait(0.1) npc=findDoctor() until npc or not running(active) or os.clock()>deadline
+                        break
+                    end
+                end
+            end
+            if not npc then return false,"Dr. Glimmerfin is not streamed at the native Veil Research Platform" end
+            local questState=questShared:GetState(player,"MarianasEntry")
+            if questState==1 or questState==3 then
+                local talked,talkWhy=ml.interactNpc(npc,"submarine",active)
+                if not talked then return false,talkWhy end
+            end
+            if not running(active) then return false,"Stopped" end
+            if questShared:GetState(player,"MarianasEntry")==2 then return MT.gatherEntry(active) end
+            if questShared:GetState(player,"MarianasEntry")~=4 then return false,"Entry quest reward is not confirmed yet" end
+        end
+        for i,stage in ipairs(stages) do
+            if not running(active) then return false,"Stopped" end
+            report(stage.name,"Reading the station's actual resource list")
+            getgenv().SNHubMarianaTrialBootstrap=i==1
+            local ready,message=MT.upgrade(stage,active)
+            getgenv().SNHubMarianaTrialBootstrap=nil
+            if not ready then return false,message end
+            if type(getgenv().SNHubEquipSurvival)=="function" then getgenv().SNHubEquipSurvival(i==1 and "Heat" or "Cold") end
+        end
+        report("Calm Zone","Offering the three required exotic fish")
+        local offered,message=MT.offerFish(active)
+        if not offered then return false,message end
+        report("Chess","Moving pieces using native position and green-confirmation feedback")
+        local solved,message=MT.solveChess(active)
+        if not solved then return false,message end
+        if saved.bossConfirmed then return true,"Mariana trials already confirmed this session" end
+        report("Scylla","Collecting and assembling the native crossbow parts")
+        local entered,entryWhy=MT.enterVeil(active)
+        if not entered then return false,entryWhy end
+        local boss=getgenv().SNHubAutoScylla
+        if not boss then return false,"Scylla controller is not available" end
+        local before=os.clock()
+        boss.run(active)
+        local waitUntil=os.clock()+12
+        repeat task.wait(0.2) until (saved.fightEndedAt and saved.fightEndedAt>=before) or not running(active) or os.clock()>waitUntil
+        local h=player.Character and player.Character:FindFirstChildOfClass("Humanoid")
+        if saved.crossbowFireAt and saved.fightEndedAt and saved.fightEndedAt>=saved.crossbowFireAt and saved.fightEndedAt-saved.crossbowFireAt<=30 and h and h.Health>0 then
+            saved.bossConfirmed=true
+            return true,"Crossbow shot and native fight completion confirmed"
+        end
+        return false,"Scylla completion has not been confirmed by the server"
+    end)
+    MT.busy=false
+    getgenv().SNHubMarianaTrialBootstrap=nil
+    if not ok then report("Retry",done) return false,tostring(done) end
+    report(done and "Complete" or "Waiting",why or "Waiting for the next native objective")
+    return done,why
+end
+card:CreateToggle({Name="Auto Mariana's Veil Trials (All Stages)",Default=false,Flag="AutoMarianaTrials",Callback=function(on,active)
+    MT.serial+=1
+    local serial=MT.serial
+    if not on then
+        getgenv().SNHubMarianaTrialBootstrap=nil
+        local ml=api()
+        if ml and type(ml.stopFishingAndSell)=="function" then ml.stopFishingAndSell(true)
+        elseif autoFishingToggle:Get() then autoFishingToggle:Set(false) end
+        report("Stopped","Mariana trials stopped")
+        return
+    end
+    for _,name in ipairs({"AutoMasterlineRod","AutoLayerQuest","FastLevelFarm","TopCoinFarm","AutoEvent"}) do local f=SN.Flags[name] if f and f:Get() then f:Set(false) end end
+    while running(active) and MT.serial==serial do
+        local done=MT.runPass(active)
+        if done then SN.Flags.AutoMarianaTrials:Set(false) break end
+        for _=1,30 do if not running(active) then break end task.wait(0.25) end
+    end
+end})
+card:CreateButton({Name="Scan Mariana Trial Progress",Callback=function()
+    local state=MT.snapshot()
+    report(state.stage or "Ready",state.message or ("Entry quest state: "..tostring(state.entry).."; chess open: "..tostring(state.chessOpen)))
+end})
+MT.stop=function() MT.serial+=1 for _,c in ipairs(MT.connections) do pcall(function() c:Disconnect() end) end MT.connections={} end
+getgenv().SNHubMarianaTrials=MT
+end)();
+
 
 -- ============================================================================
 -- AUTO MERLIN QUEST (SUNSTONE SHARDS + SUBZERO RESEARCH + DYSON SPHERE)
@@ -20001,20 +20556,18 @@ local okSC,errSC=pcall(function()
         return (player.Character and player.Character:FindFirstChild(toolName)) or (bp and bp:FindFirstChild(toolName))
     end
     local function safeScyllaTp(pos)
-        if typeof(pos)~="Vector3" then return end
-        safeRequestStream(pos,0.35)
-        local c=player.Character
-        local root=c and c:FindFirstChild("HumanoidRootPart")
-        if c and root then
-            -- Stay slightly elevated and reset velocity to avoid Scylla's 23-stud ground shockwave
-            c:PivotTo(CFrame.new(pos+Vector3.new(0,4.5,0)))
-            root.AssemblyLinearVelocity=Vector3.zero
-        end
+        if typeof(pos)~="Vector3" then return false,"Invalid Scylla target" end
+        safeRequestStream(pos,0.5)
+        local n=mobileSupport.navigation
+        local floor=n.findDryFloor(pos,{radius=20,drop=28})
+        if not floor then return false,"No verified dry arena floor" end
+        return n.moveRoot(floor+Vector3.new(0,n.rootHeight(),0))
     end
     local function runScyllaMinigame(activeFn)
         if SN.Flags.InfiniteOxygen and not SN.Flags.InfiniteOxygen:Get() then pcall(function() SN.Flags.InfiniteOxygen:Set(true) end) end
         scStatus:SetText("Scylla Minigame: Routing to Veil of the Forsaken...")
-        safeScyllaTp(VEIL_POS)
+        local arrived,arrivalWhy=safeScyllaTp(VEIL_POS)
+        if not arrived then return false,arrivalWhy end
         task.wait(0.6)
         local assembled=0
         for _,pm in ipairs(PART_MAP) do
@@ -20032,7 +20585,7 @@ local okSC,errSC=pcall(function()
                             local pos=inst:IsA("BasePart") and inst.Position or (inst:IsA("Model") and inst:GetPivot().Position)
                             if pr and pr.Enabled and pos then
                                 scStatus:SetText("Scylla Minigame: Collecting "..pm.tool.."...")
-                                safeScyllaTp(pos)
+                                if not safeScyllaTp(pos) then continue end
                                 task.wait(0.25)
                                 pcall(activatePrompt,pr)
                                 if type(fireproximityprompt)=="function" then pcall(fireproximityprompt,pr) end
@@ -20053,7 +20606,7 @@ local okSC,errSC=pcall(function()
                     local pos=hInst:IsA("BasePart") and hInst.Position or (hInst:IsA("Model") and hInst:GetPivot().Position)
                     if pr and pos then
                         scStatus:SetText("Scylla Minigame: Assembling "..pm.tool.." on Crossbow...")
-                        safeScyllaTp(pos)
+                        if not safeScyllaTp(pos) then continue end
                         task.wait(0.25)
                         pcall(activatePrompt,pr)
                         if type(fireproximityprompt)=="function" then pcall(fireproximityprompt,pr) end
@@ -20071,18 +20624,22 @@ local okSC,errSC=pcall(function()
             local pos=hInst:IsA("BasePart") and hInst.Position or (hInst:IsA("Model") and hInst:GetPivot().Position)
             if pr and pr.Enabled and pos then
                 scStatus:SetText(allAssembled and "Scylla Minigame: Firing Crossbow at Scylla!" or "Scylla Minigame: Interacting with Scylla Crossbow...")
-                safeScyllaTp(pos)
+                if not safeScyllaTp(pos) then return false,"Crossbow has no safe interaction floor" end
                 task.wait(0.25)
                 pcall(activatePrompt,pr)
                 if type(fireproximityprompt)=="function" then pcall(fireproximityprompt,pr) end
                 task.wait(0.4)
-                -- Elevate to dodge Scylla retaliation shockwave (23 studs radius)
-                safeScyllaTp(pos+Vector3.new(0,26,0))
+                local state=getgenv().SNHubMarianaTrialState
+                if state and allAssembled then state.crossbowFireAt=os.clock() end
+                local hum=player.Character and player.Character:FindFirstChildOfClass("Humanoid")
+                if hum then hum.Jump=true end
             end
         end
         if allAssembled then
             scStatus:SetText("Scylla Minigame: Crossbow assembled (3/3) & fired!")
-            return true,"Scylla crossbow assembled & fired"
+            local state=getgenv().SNHubMarianaTrialState
+            if state then state.crossbowFireAt=state.crossbowFireAt or os.clock() end
+            return false,"Crossbow assembled; waiting for native fight completion"
         end
         scStatus:SetText(string.format("Scylla Minigame: Assembled %d/3 parts — retrying...",assembled))
         return false,"assembling parts ("..assembled.."/3)"
@@ -20099,7 +20656,7 @@ local okSC,errSC=pcall(function()
         end
     end})
     scCard:CreateButton({Name="Teleport to Veil of the Forsaken",Callback=function() safeScyllaTp(VEIL_POS) end})
-    scCard:CreateParagraph({Title="Scylla Unlock Info",Content="Automates first-time Veil of the Forsaken boss unlock: collects Crossbow Base, Bow & Arrow, assembles at ScyllaHarpoon, fires crossbow, and elevates safely above the 23-stud boss shockwave."})
+    scCard:CreateParagraph({Title="Scylla Unlock Info",Content="Automates first-time Veil of the Forsaken boss unlock: collects Crossbow Base, Bow & Arrow, assembles at ScyllaHarpoon, fires crossbow, and remains on verified arena ground. Completion is checked from native fight feedback."})
     getgenv().SNHubAutoScylla={run=runScyllaMinigame}
 end)
 if not okSC then warn("[SN] Auto Scylla Module: "..tostring(errSC)) end
@@ -22047,7 +22604,7 @@ local function equipSurvivalGear(forceMode)
     if inHeat then
         suitPriority={"Multi-Explorer Suit","Scoria Armor","Glimmerfin Suit Lvl 3","Glimmerfin Suit Lvl 2","Glimmerfin Suit Lvl 1","Dunehaven Wraps","Winter Cloak","Ugly Sweater"}
     else
-        suitPriority={"Multi-Explorer Suit","Glimmerfin Suit Lvl 3","Winter Cloak","Ugly Sweater","Glimmerfin Suit Lvl 2","Glimmerfin Suit Lvl 1","Scoria Armor","Dunehaven Wraps"}
+        suitPriority={"Multi-Explorer Suit","Glimmerfin Suit Lvl 3","Glimmerfin Suit Lvl 2","Winter Cloak","Ugly Sweater","Glimmerfin Suit Lvl 1","Scoria Armor","Dunehaven Wraps"}
     end
     local groups={
         {"Water Bubble","Advanced Diving Gear","Basic Diving Gear"},
@@ -22133,7 +22690,7 @@ local function emergencyHeatExit()
     player:SetAttribute("SNHeatEmergency",true)
     local ml=getgenv().SNHubMasterlineML
     if ml then ml.stopMovingZoneTracker() end
-    for _,name in ipairs({"AutoMasterlineRod","AutoLayerQuest","AutoGetRod","AutoRodMastery","AutoEvent","FastLevelFarm","TopCoinFarm","AutoFishing"}) do
+    for _,name in ipairs({"AutoMasterlineRod","AutoLayerQuest","AutoMarianaTrials","AutoGetRod","AutoRodMastery","AutoEvent","FastLevelFarm","TopCoinFarm","AutoFishing"}) do
         local flag=SN.Flags[name]
         if flag and flag:Get() then flag:Set(false) end
     end
@@ -22145,7 +22702,8 @@ getgenv().SNHubEmergencyHeatExit=emergencyHeatExit
 local function recoverSurvival(kind,fastMode)
     local master=SN.Flags.AutoMasterlineRod and SN.Flags.AutoMasterlineRod:Get()
     local layer=SN.Flags.AutoLayerQuest and SN.Flags.AutoLayerQuest:Get()
-    if kind=="Heat" and (master or layer) then return emergencyHeatExit() end
+    local trial=SN.Flags.AutoMarianaTrials and SN.Flags.AutoMarianaTrials:Get()
+    if kind=="Heat" and (master or layer or trial) then return emergencyHeatExit() end
     if survivalRecovering or purchaseBusy or questRunning or manualTravelBusy then return end
     local c=player.Character
     local h=c and c:FindFirstChildOfClass("Humanoid")
@@ -27849,7 +28407,7 @@ infoTab:CreateButton({Name="What's New / Changelogs",Callback=function()
 end})
 infoTab:CreateButton({Name="Refresh Stats",Callback=refreshStats})
 infoTab:CreateButton({Name="Stop All Automation",Callback=function()
-    for _,flag in ipairs({"AutoBalanceMinigame","AutoMerlinQuest","AutoScyllaMinigame","AutoShellFarm","AutoFeedAquarium","AutoLayerQuest","FishingAutoBuyBait","FishingAutoOpenCrates","AutoCompanion","AutoGlidingFullQuest","AutoTerminus","FastLevelFarm","TopCoinFarm","AutoSantaQuestline","AutoPeppermint","AutoEvent","AutoGetRod","AutoRodMastery","AutoMasterlineRod","AutoFabulousRod","AutoFishing","AutoSpear","AutoHarpoon","AutoHarpoonClickOnly","AutoAuroraTotem","AutoMerlinLuck","AutoOrnamentRush","AutoAppraise","AutoOpenBaitCrate","InstantShake","ReelBooster","AutoSell","AutoEnchant","InfiniteOxygen","AntiColdImmunity","AntiHeatImmunity","OxygenGuard","ColdGuard","AutoSurvivalGear","OaklingGuard","FishContactGuard"}) do
+    for _,flag in ipairs({"AutoBalanceMinigame","AutoMerlinQuest","AutoScyllaMinigame","AutoShellFarm","AutoFeedAquarium","AutoLayerQuest","AutoMarianaTrials","FishingAutoBuyBait","FishingAutoOpenCrates","AutoCompanion","AutoGlidingFullQuest","AutoTerminus","FastLevelFarm","TopCoinFarm","AutoSantaQuestline","AutoPeppermint","AutoEvent","AutoGetRod","AutoRodMastery","AutoMasterlineRod","AutoFabulousRod","AutoFishing","AutoSpear","AutoHarpoon","AutoHarpoonClickOnly","AutoAuroraTotem","AutoMerlinLuck","AutoOrnamentRush","AutoAppraise","AutoOpenBaitCrate","InstantShake","ReelBooster","AutoSell","AutoEnchant","InfiniteOxygen","AntiColdImmunity","AntiHeatImmunity","OxygenGuard","ColdGuard","AutoSurvivalGear","OaklingGuard","FishContactGuard"}) do
         local handle=SN.Flags[flag]
         if handle and handle:Get() then handle:Set(false) end
     end
@@ -27883,7 +28441,7 @@ getgenv().SNHubFlags=SN.Flags
 getgenv().SNHubWindow=Window
 getgenv().SNHubStop=function(keepMenu)
     getgenv().SNHubTerminusActive=false
-    for _,name in ipairs({"AutoBalanceMinigame","AutoMerlinQuest","AutoScyllaMinigame","AutoShellFarm","AutoFeedAquarium","HideIdentity","AutoLayerQuest","FishingAutoBuyBait","FishingAutoOpenCrates","AutoCompanion","AutoGlidingFullQuest","AutoTerminus","FastLevelFarm","TopCoinFarm","AutoSantaQuestline","AutoPeppermint","AutoEvent","AutoGetRod","AutoRodMastery","AutoMasterlineRod","AutoFabulousRod","AutoFishing","AutoSpear","AutoHarpoon","AutoHarpoonClickOnly","AutoAuroraTotem","AutoMerlinLuck","AutoOrnamentRush","AutoAppraise","AutoOpenBaitCrate","AutoSell","AutoEnchant","InfiniteOxygen","AntiColdImmunity","AntiHeatImmunity","OxygenGuard","ColdGuard","AutoSurvivalGear","InstantShake","ReelBooster","OaklingGuard","FishContactGuard","Fullbright","FPSBoost"}) do
+    for _,name in ipairs({"AutoBalanceMinigame","AutoMerlinQuest","AutoScyllaMinigame","AutoShellFarm","AutoFeedAquarium","HideIdentity","AutoLayerQuest","AutoMarianaTrials","FishingAutoBuyBait","FishingAutoOpenCrates","AutoCompanion","AutoGlidingFullQuest","AutoTerminus","FastLevelFarm","TopCoinFarm","AutoSantaQuestline","AutoPeppermint","AutoEvent","AutoGetRod","AutoRodMastery","AutoMasterlineRod","AutoFabulousRod","AutoFishing","AutoSpear","AutoHarpoon","AutoHarpoonClickOnly","AutoAuroraTotem","AutoMerlinLuck","AutoOrnamentRush","AutoAppraise","AutoOpenBaitCrate","AutoSell","AutoEnchant","InfiniteOxygen","AntiColdImmunity","AntiHeatImmunity","OxygenGuard","ColdGuard","AutoSurvivalGear","InstantShake","ReelBooster","OaklingGuard","FishContactGuard","Fullbright","FPSBoost"}) do
         local flag=SN.Flags[name]
         if flag and flag:Get() then flag:Set(false) end
     end
