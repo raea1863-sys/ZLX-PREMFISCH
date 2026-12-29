@@ -1,3 +1,4 @@
+-- Zlaix Fisch build 2026.12.29-R2
 local SN = (function()
 	local TweenService = game:GetService("TweenService")
 	local UserInputService = game:GetService("UserInputService")
@@ -919,6 +920,7 @@ local SN = (function()
 		}, appLogo)
 
 		local titleWrap = mk("Frame", {
+            ClipsDescendants=true,
 			Position = UDim2.new(0, 58, 0, 0),
 			Size = UDim2.new(1, -226, 1, 0),
 			BackgroundTransparency = 1,
@@ -937,6 +939,7 @@ local SN = (function()
 			Font = Enum.Font.GothamBold,
 			TextSize = 14,
 			TextColor3 = P.Text,
+            Name = "AppTitle",
 			Text = tostring(cfg.Title or "Zlaix Hub"),
 			LayoutOrder = 1,
 		}, titleWrap)
@@ -1265,8 +1268,8 @@ local SN = (function()
 				if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
 					resizing = true
 					rStart = inp.Position
-					rBaseW = main.AbsoluteSize.X
-					rBaseH = main.AbsoluteSize.Y
+					rBaseW = main.Size.X.Offset
+					rBaseH = main.Size.Y.Offset
 					tw(rhH, 0.12, { BackgroundColor3 = P.Accent })
 					tw(rhV, 0.12, { BackgroundColor3 = P.Accent })
 				end
@@ -1274,8 +1277,14 @@ local SN = (function()
 			gConn(UserInputService.InputChanged:Connect(function(inp)
 				if resizing and (inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType == Enum.UserInputType.Touch) then
 					local d = inp.Position - rStart
-					local nw = math.clamp(math.floor(rBaseW + d.X), 580, 1040)
-					local nh = math.clamp(math.floor(rBaseH + d.Y), 380, 720)
+                    local sc=getMainScale()
+                    local vp=workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.new(1280,720)
+                    local maxW=math.max(160,math.min(1040,(vp.X-18)/sc))
+                    local maxH=math.max(160,math.min(720,(vp.Y-86)/sc))
+                    local minW=math.min(maxW,UserInputService.TouchEnabled and 280 or 580)
+                    local minH=math.min(maxH,UserInputService.TouchEnabled and 260 or 380)
+					local nw = math.clamp(math.floor(rBaseW + d.X/sc), minW, maxW)
+					local nh = math.clamp(math.floor(rBaseH + d.Y/sc), minH, maxH)
 					main.Size = UDim2.fromOffset(nw, nh)
 				end
 			end))
@@ -1376,7 +1385,7 @@ local SN = (function()
 		local function applyResponsiveLayout()
 			local cam = workspace.CurrentCamera
 			local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
-			local vw, vh = math.max(320, vp.X), math.max(320, vp.Y)
+			local vw, vh = math.max(160, vp.X), math.max(160, vp.Y)
 			local minSide = math.min(vw, vh)
 			local isPhone = (minSide <= 520) or (vw < 760)
 			local isTablet = (not isPhone) and (vw <= 1150)
@@ -1409,7 +1418,7 @@ local SN = (function()
 			else
 				autoSc = 1.0
 			end
-			deviceScale = uiScaleOverride or autoSc
+            deviceScale = math.max(0.25,math.min(uiScaleOverride or autoSc,fitW,fitH))
 			bubbleBaseScale = isPhone and 0.78 or (isTablet and 0.90 or 1.0)
 
 			main.Size = UDim2.fromOffset(winW, winH)
@@ -1421,7 +1430,16 @@ local SN = (function()
 			if isWinOpen then main.Position = mainBasePos end
 			toastHolder.Size = UDim2.new(0, isPhone and 278 or 356, 0, 0)
 			btnMenu.Visible = isPhone or isTablet or (not sidebarOpen)
-			titleWrap.Size = UDim2.new(1, -(btnMenu.Visible and 292 or 258), 1, 0)
+            local compactHeader=winW<540
+            titleWrap.Size=UDim2.new(0,math.max(0,winW-58-14-232-8),1,0)
+            for _,v in ipairs(titleWrap:GetChildren()) do
+                if v:IsA("GuiObject") and v.LayoutOrder>=2 then v.Visible=not compactHeader end
+            end
+            local title=titleWrap:FindFirstChild("AppTitle")
+            if title then title.Text=compactHeader and "Zlaix" or tostring(cfg.Title or "Zlaix Hub") title.TextSize=compactHeader and 12 or 14 end
+            if UserInputService.TouchEnabled and not main:GetAttribute("MobileLayoutReady") then
+                sidebarOpen=false main:SetAttribute("MobileLayoutReady",true)
+            end
 			applySidebarState(false)
 
 			-- Touch devices use one column in either orientation so every card is
@@ -3032,7 +3050,9 @@ local SN = (function()
 				if not page.Parent then return end
 				local leftHeight, rightHeight = 0, 0
 				local leftCount, rightCount = 0, 0
-				for _, entry in ipairs(tabObj.sections) do
+				local ordered=table.clone(tabObj.sections)
+				table.sort(ordered,function(a,b) return a.order<b.order end)
+				for _, entry in ipairs(ordered) do
 					local card = entry.card
 					if card and card.Parent then
 						local target
@@ -3207,6 +3227,11 @@ local SN = (function()
 				task.defer(syncPageCanvas)
 
 				local Sec = {}
+				function Sec:SetOrder(order)
+					sectionEntry.order=tonumber(order) or sectionEntry.order
+					card.LayoutOrder=sectionEntry.order
+					queueSectionReflow()
+				end
 				local elemOrd = 0
 				local function nextOrd()
 					elemOrd = elemOrd + 1
@@ -3638,11 +3663,14 @@ local SN = (function()
 						if not silent and type(tOpts.Callback) == "function" then
 							if v then
 								task.spawn(function()
+                                    if not isActive() then return end
 									local ok,err=pcall(tOpts.Callback,v,isActive)
 									if not ok then
 										warn("[Zlaix UI] "..tostring(tOpts.Name)..": "..tostring(err))
-										setState(false,true)
-										Lib:Notify({Title="Feature Stopped",Content=tostring(tOpts.Name)..": "..tostring(err),Duration=6})
+                                        if isActive() then
+										    setState(false,true)
+										    Lib:Notify({Title="Feature Stopped",Content=tostring(tOpts.Name)..": "..tostring(err),Duration=6})
+                                        end
 									end
 								end)
 							else
@@ -4446,6 +4474,11 @@ local stopAt = getgenv().SNStop or 0
 local function alive()
     return getgenv()[KEY] == run and (getgenv().SNStop or 0) == stopAt
 end
+mobileSupport.actionOwners=setmetatable({}, {__mode="k"})
+function mobileSupport.actionAllowed()
+    local owner=mobileSupport.actionOwners[coroutine.running()]
+    return alive() and (not owner or owner())
+end
 
 do
     local c=game:GetService("Players").LocalPlayer.Character
@@ -4506,6 +4539,7 @@ local function dismissStaleShopPrompt()
     end
 end
 local function activatePrompt(prompt)
+    if not mobileSupport.actionAllowed() then return false,"Stopped automation session" end
     if not prompt or not prompt:IsA("ProximityPrompt") or not prompt.Enabled then return false,"prompt is not active" end
     pcall(function()
         local pps=game:GetService("ProximityPromptService")
@@ -4532,7 +4566,8 @@ local function activatePrompt(prompt)
         if triggered or not prompt.Enabled then return true end
         if lastServerPromptArgs and (lastServerPromptArgs.at or 0)>beforeEvAt then return true end
         local ov=player.PlayerGui and player.PlayerGui:FindFirstChild("over")
-        if ov and ov:FindFirstChild("prompt") then return true end
+        local modal=ov and ov:FindFirstChild("prompt")
+        if modal and modal:IsA("GuiObject") and modal.Visible and (not ov:IsA("GuiObject") or ov.Visible) then return true end
         local pc=player.PlayerGui and player.PlayerGui:FindFirstChild("PromptConfirmation")
         if pc and pc:FindFirstChild("Frame") and pc.Frame.Visible then return true end
         return false
@@ -4572,6 +4607,7 @@ local function activatePrompt(prompt)
 end
 
 local function activateGuiButton(button)
+    if not mobileSupport.actionAllowed() then return false,"Stopped automation session" end
     if not button or not button:IsA("GuiButton") or not button.Visible then
         return false, "button is not available"
     end
@@ -5272,13 +5308,14 @@ local function notifyAutoFishCatch(before)
 end
 local function rod()
     local c = player.Character
+    local backpack=player:FindFirstChildOfClass("Backpack")
     if preferredRod then
-        for _,container in ipairs({c,player.Backpack}) do
+        for _,container in ipairs({c,backpack}) do
             local selected=container and container:FindFirstChild(preferredRod)
             if selected and selected:IsA("Tool") and selected:FindFirstChild("values") then return selected end
         end
     end
-    for _,container in ipairs({c,player.Backpack}) do
+    for _,container in ipairs({c,backpack}) do
         if container then
             for _,tool in ipairs(container:GetChildren()) do
                 if tool:IsA("Tool") and tool:FindFirstChild("values") and tool:FindFirstChild("events") then
@@ -5294,7 +5331,7 @@ local function equipRod()
     local h = c and c:FindFirstChildOfClass("Humanoid")
     local r = rod()
     if not (h and r) or h.Health <= 0 then return nil end
-    if r.Parent == player.Backpack then h:EquipTool(r) end
+    if r.Parent ~= c then h:EquipTool(r) end
     return r
 end
 local function snapBobberToWater(r,b)
@@ -6936,11 +6973,25 @@ mobileSupport.navigation=(function()
         end
         return best
     end
+    function N.isSubmerged(pos)
+        local ok,wet=pcall(function()
+            local region=Region3.new(pos-Vector3.new(.1,.1,.1),pos+Vector3.new(.1,.1,.1)):ExpandToGrid(4)
+            local materials,occupancy=workspace.Terrain:ReadVoxels(region,4)
+            return materials[1][1][1]==Enum.Material.Water and occupancy[1][1][1]>0.1
+        end)
+        return ok and wet==true
+    end
+    function N.hasInteriorCeiling(stand,maxHeight)
+        local hit=workspace:Raycast(stand+Vector3.new(0,2.8,0),Vector3.new(0,math.clamp(maxHeight or 160,12,500),0),N.params(nil,false))
+        return hit and not N.unsafe(hit) and hit.Normal.Y<-.2 or false
+    end
     function N.moveRoot(stand,look)
+        if not mobileSupport.actionAllowed() then return false,"Stopped automation session" end
         local c=player.Character
         local h=c and c:FindFirstChildOfClass("Humanoid")
         local r=c and c:FindFirstChild("HumanoidRootPart")
         if not (h and r) or h.Health<=0 then return false,"Character unavailable" end
+        if typeof(stand)~="Vector3" or stand.X~=stand.X or stand.Y~=stand.Y or stand.Z~=stand.Z or math.abs(stand.Y)>100000 then return false,"Invalid landing coordinates" end
         if h.SeatPart then h.Sit=false task.wait(0.15) end
         if h.SeatPart then return false,"Leave the vehicle before teleporting" end
         local facing=look and Vector3.new(look.X-stand.X,0,look.Z-stand.Z)
@@ -6994,6 +7045,18 @@ mobileSupport.navigation=(function()
         end
         return nil,false
     end
+    function N.hasFishingDepth(zone,water,kind)
+        if kind=="staging only" or kind=="hazardous fishing surface" or N.nativeFishingSurface(zone) then return true end
+        local ignored={zone}
+        for _,tag in ipairs({"PartWater","VolcanicLava","FreezingWater","ToxicWater"}) do
+            for _,v in ipairs(CollectionService:GetTagged(tag)) do if v:IsA("BasePart") then ignored[#ignored+1]=v end end
+        end
+        local params=N.params(ignored,true)
+        for _,offset in ipairs({Vector3.zero,Vector3.new(.8,0,0),Vector3.new(-.8,0,0),Vector3.new(0,0,.8),Vector3.new(0,0,-.8)}) do
+            if workspace:Raycast(water+offset+Vector3.new(0,.2,0),Vector3.new(0,-2.4,0),params) then return false end
+        end
+        return true
+    end
     function N.findBank(zone,line,staging)
         if not (zone and zone:IsA("BasePart")) then return nil,nil end
         line=math.clamp(tonumber(line) or 50,1,1000)
@@ -7044,6 +7107,8 @@ mobileSupport.navigation=(function()
                         for _,entry in ipairs(targets) do
                             local dist=(stand-entry.pos).Magnitude
                             if dist<=line*0.88 and dist>=3 and not workspace:Raycast(stand,entry.pos+Vector3.new(0,0.6,0)-stand,los) then
+                                if entry.deep==nil then entry.deep=N.hasFishingDepth(zone,entry.pos,entry.kind) end
+                                if not entry.deep then continue end
                                 local score=dist+math.abs(hit.Position.Y-wy)*2
                                 if score<bestScore and N.clearStandingSpace(hit.Position,params) then bestStand,bestWater,bestScore=stand,entry.pos,score end
                             end
@@ -7064,6 +7129,7 @@ local function groundUnder(pos,char,minY)
 end
 
 local function teleportTo(pos,minY)
+    if not mobileSupport.actionAllowed() then return false,"Stopped automation session" end
     local c=player.Character
     local h=c and c:FindFirstChildOfClass("Humanoid")
     local root=(c and c:FindFirstChild("HumanoidRootPart")) :: BasePart?
@@ -7074,8 +7140,15 @@ local function teleportTo(pos,minY)
         if h.SeatPart then return false,"stand up from seat first" end
     end
     safeRequestStream(pos, 0.35)
-    local floor=groundUnder(pos,c,minY or (pos.Y<50 and pos.Y-32 or 110))
+    local floor
+    local deadline=os.clock()+2.5
+    repeat
+        floor=groundUnder(pos,c,minY or (pos.Y<50 and pos.Y-32 or 110))
+        if floor then break end
+        task.wait(0.15)
+    until not alive() or player.Character~=c or os.clock()>deadline
     if not floor then return false,"destination ground is not loaded yet" end
+    if mobileSupport.navigation.isSubmerged(floor+Vector3.new(0,mobileSupport.navigation.rootHeight(),0)) then return false,"Landing is underwater; teleport cancelled" end
     lastPlace=root.Position
     local moved,why=mobileSupport.navigation.moveRoot(floor+Vector3.new(0,mobileSupport.navigation.rootHeight(),0))
     if not moved then return false,why end
@@ -7083,6 +7156,7 @@ local function teleportTo(pos,minY)
     return true
 end
 local function approachShop(model,handle,prompt)
+    if not mobileSupport.actionAllowed() then return false,"Stopped automation session" end
     local c=player.Character
     local root=(c and c:FindFirstChild("HumanoidRootPart")) :: BasePart?
     local h=c and c:FindFirstChildOfClass("Humanoid")
@@ -7093,7 +7167,7 @@ local function approachShop(model,handle,prompt)
         or parent and parent:IsA("BasePart") and parent.Position
         or parent and parent:IsA("Model") and parent:GetPivot().Position or handle.Position
     safeRequestStream(point, 0.35)
-    local maxD=math.max(8,tonumber(prompt and prompt.MaxActivationDistance) or 9.5)
+    local maxD=math.max(1,tonumber(prompt and prompt.MaxActivationDistance) or 9.5)
     local params=RaycastParams.new()
     params.FilterType=Enum.RaycastFilterType.Exclude
     params.FilterDescendantsInstances={c,model}
@@ -7111,6 +7185,7 @@ local function approachShop(model,handle,prompt)
     if not floor then return false,"No clear dry floor within NPC interaction range" end
     local stand=floor+Vector3.new(0,mobileSupport.navigation.rootHeight(),0)
     if (stand-point).Magnitude>maxD-0.05 then return false,"NPC is outside verified interaction range" end
+    if not mobileSupport.actionAllowed() then return false,"Stopped automation session" end
     lastPlace=root.Position
     return mobileSupport.navigation.moveRoot(stand,point)
 end
@@ -7199,6 +7274,7 @@ local function purchasePoiPosition(data)
     return ok and position or nil,from
 end
 local function ensurePurchaseItemLoaded(name,data)
+    if not mobileSupport.actionAllowed() then return false,"Stopped automation session" end
     local model=purchaseInteractable(name)
     if model then return model end
     local exactCoord=SELLER_EXACT_COORDS[name]
@@ -7216,7 +7292,10 @@ local function ensurePurchaseItemLoaded(name,data)
                 pcall(function() h:ChangeState(Enum.HumanoidStateType.Jumping) end)
                 task.wait(0.25)
             end
-            c:PivotTo(CFrame.new(exactCoord+Vector3.new(0,2.6,2.2)))
+            if not mobileSupport.actionAllowed() then return nil,"Stopped automation session" end
+            local floor=mobileSupport.navigation.findDryFloor(exactCoord,{radius=16,drop=32,minY=exactCoord.Y-32})
+            if not floor then return nil,"Seller has no verified standing space" end
+            mobileSupport.navigation.moveRoot(floor+Vector3.new(0,mobileSupport.navigation.rootHeight(),0),exactCoord)
             root.AssemblyLinearVelocity=Vector3.zero
             root.AssemblyAngularVelocity=Vector3.zero
         end
@@ -7277,6 +7356,7 @@ local function teleportToPurchaseNpc(name,data)
     return false,"NPC/shop location not listed in item catalog"
 end
 local function confirmPurchase(name,amount,mode)
+    if not mobileSupport.actionAllowed() then return false,"Stopped automation session" end
     local function visible(object)
         local current=object
         while current and current~=player.PlayerGui do
@@ -7304,7 +7384,7 @@ local function confirmPurchase(name,amount,mode)
         return txt:find("open",1,true) or txt:find("buka",1,true)
     end
     local deadline=os.clock()+5.5
-    while alive() and os.clock()<deadline do
+    while mobileSupport.actionAllowed() and os.clock()<deadline do
         -- 0. Fail-fast detection for Fisch's DenyPrompt (Ui.deny -> PlayerGui.over.prompt with .info TextLabel & no .confirm button)
         if lastServerDenyArgs and (lastServerDenyArgs.at or 0)>=startedConfirmAt-1.2 and lastServerDenyArgs.text~="" then
             local msg=lastServerDenyArgs.text
@@ -7347,7 +7427,7 @@ local function confirmPurchase(name,amount,mode)
                     end)
                 end
                 task.wait(0.08)
-                if not alive() then return false,"stopped" end
+                if not mobileSupport.actionAllowed() then return false,"stopped" end
                 -- 1. Native Activated signal
                 if type(firesignal)=="function" then
                     pcall(firesignal,confirm.Activated)
@@ -7417,6 +7497,7 @@ end
 
 local purchaseBusyAt = 0
 local function withPurchase(action)
+    if not mobileSupport.actionAllowed() then return false,"Stopped automation session" end
     if purchaseBusy then
         if os.clock() - purchaseBusyAt > 45 then
             purchaseBusy = false
@@ -7425,12 +7506,15 @@ local function withPurchase(action)
             return false,"another transaction is in progress"
         end
     end
+    local transactionToken={}
+    mobileSupport.purchaseToken=transactionToken
+    mobileSupport.purchaseActive=mobileSupport.actionOwners[coroutine.running()]
     purchaseBusy=true
     purchaseBusyAt=os.clock()
     activityLock=true
     local ok,result,detail=pcall(function()
         local started=os.clock()
-        while alive() and os.clock()-started<15 do
+        while mobileSupport.actionAllowed() and os.clock()-started<15 do
             local r=rod()
             local v=r and r:FindFirstChild("values")
             local activeReel=reelController and reelController.ActiveReel
@@ -7441,14 +7525,20 @@ local function withPurchase(action)
         end
         return false,"wait for fishing cycle to finish"
     end)
-    purchaseBusy=false
-    purchaseBusyAt=0
-    activityLock=false
-    pendingResultAt=0
-    previousRodState=3
-    cycleCatchBefore=caughtCount()
+    if mobileSupport.purchaseToken==transactionToken then
+        mobileSupport.purchaseToken=nil mobileSupport.purchaseActive=nil
+        purchaseBusy=false purchaseBusyAt=0 activityLock=false
+        pendingResultAt=0 previousRodState=3 cycleCatchBefore=caughtCount()
+    end
     if not ok then return false,tostring(result) end
     return result,detail
+end
+function mobileSupport.cancelInactivePurchase()
+    local owner=mobileSupport.purchaseActive
+    if owner and not owner() then
+        mobileSupport.purchaseToken=nil mobileSupport.purchaseActive=nil
+        purchaseBusy=false purchaseBusyAt=0 activityLock=false
+    end
 end
 -- POI folders are streamed and may not exist yet on mobile executors. Never
 -- block the rest of UI construction waiting for optional teleport markers.
@@ -7615,16 +7705,24 @@ do
         return math.abs(p.X)<=half.X and math.abs(p.Y)<=half.Y and math.abs(p.Z)<=half.Z
     end
     local function safeFloor(pos,drop,params,region)
-        local hit=workspace:Raycast(pos+Vector3.new(0,6,0),Vector3.new(0,-drop,0),params)
-        if not hit or hit.Normal.Y<0.7 or hit.Material==Enum.Material.Water then return end
-        local landing=hit.Position+Vector3.new(0,3.2,0)
+        local n=mobileSupport.navigation
+        local floor=n.findDryFloor(pos,{radius=6,drop=math.clamp(drop,12,60)})
+        if not floor then return end
+        local landing=floor+Vector3.new(0,n.rootHeight(),0)
+        if n.isSubmerged(landing) then return end
         if region and not contains(region,landing,1) then return end
-        for _,offset in ipairs({Vector3.zero,Vector3.new(0.9,0,0),Vector3.new(-0.9,0,0),Vector3.new(0,0,0.9),Vector3.new(0,0,-0.9)}) do
-            if workspace:Raycast(hit.Position+offset+Vector3.new(0,0.4,0),Vector3.new(0,5.4,0),params) then return end
-        end
         return landing
     end
     local function landingFor(entry,params)
+        local function valid(landing)
+            if not landing then return false end
+            if #entry.regions>0 then
+                local inside=false
+                for _,region in ipairs(entry.regions) do if contains(region,landing,1) then inside=true break end end
+                if not inside then return false end
+            end
+            return entry.name~="Oscar's Locker" or mobileSupport.navigation.hasInteriorCeiling(landing,300)
+        end
         local world=workspace:FindFirstChild("world")
         local spawns=world and world:FindFirstChild("spawns")
         -- Refresh exact spawn anchors after the destination streams in.
@@ -7639,8 +7737,8 @@ do
             for _,marker in ipairs(entry.markers) do
                 if marker.kind==kind then
                     for _,offset in ipairs({Vector3.zero,Vector3.new(5,0,0),Vector3.new(-5,0,0),Vector3.new(0,0,5),Vector3.new(0,0,-5)}) do
-                        local landing=safeFloor(marker.cf.Position+offset,kind=="POI" and 650 or 30,params)
-                        if landing then return CFrame.new(landing)*marker.cf.Rotation end
+                        local landing=safeFloor(marker.cf.Position+offset,45,params)
+                        if valid(landing) then return CFrame.new(landing)*marker.cf.Rotation end
                     end
                 end
             end
@@ -7654,7 +7752,7 @@ do
                     for _,z in ipairs({0,-0.2,0.2,-0.4,0.4}) do
                         local sample=region.cf:PointToWorldSpace(Vector3.new(region.size.X*x,region.size.Y*height,region.size.Z*z))
                         local landing=safeFloor(sample,math.clamp(region.size.Y*0.4,24,160),params,region)
-                        if landing then
+                        if valid(landing) then
                             local s=(landing-region.cf.Position).Magnitude
                             if not score or s<score then best=landing score=s end
                         end
@@ -7673,6 +7771,11 @@ do
         local h=c and c:FindFirstChildOfClass("Humanoid")
         local root=(c and c:FindFirstChild("HumanoidRootPart")) :: BasePart?
         if not (c and h and root and root:IsA("BasePart")) or h.Health<=0 then return false,"character is not ready" end
+        if entry and entry.name=="Oscar's Locker" and c:GetAttribute("BlockDeterioration")~=true then
+            local equip=getgenv().SNHubEquipSurvival
+            if equip then pcall(equip,"Decay") end
+            if c:GetAttribute("BlockDeterioration")~=true then return false,"Equip the Amulet from Dead Man's Tale before entering Oscar's Locker" end
+        end
         manualTravelBusy=true
         local original=c:GetPivot()
         local boatReturn=player:GetAttribute("SNGuardBoatReturnPosition")
@@ -7715,7 +7818,7 @@ do
                 if i>5 then break end
                 if not alive() or player.Character~=c or h.Health<=0 then error("character changed or stopped") end
                 travelStatus:SetText("Teleport: loading "..tostring(name).."...")
-                -- Hold the character while nearby geometry streams in, then release only on verified ground.
+                -- Keep the character unanchored while destination geometry streams in.
                 root.Anchored=false
                 -- Stream destination while the player remains free on the current ground.
                 safeRequestStream(seed, 0.35)
@@ -7732,7 +7835,8 @@ do
             end
             if not destination then error("no safe floor found; area may not be active on this server") end
             if not alive() or player.Character~=c or h.Health<=0 then error("stopped") end
-            c:PivotTo(destination)
+            local placed,placeWhy=mobileSupport.navigation.moveRoot(destination.Position,destination.Position+destination.LookVector)
+            if not placed then error(placeWhy) end
             root.AssemblyLinearVelocity=Vector3.zero
             root.AssemblyAngularVelocity=Vector3.zero
             lastPlace=previousPosition
@@ -7750,6 +7854,30 @@ do
         return ok and moved,why
     end
     tpTab:CreateButton({Name="TP to Selected Place",Callback=function() safeCall("Teleport",function() return travel(selectedPlace) end) end})
+    ;(function()
+        local card=tpTab:CreateSection("Teleport by Coordinates",1)
+        local values={X="",Y="",Z=""}
+        local fields={}
+        for _,axis in ipairs({"X","Y","Z"}) do
+            fields[axis]=card:CreateInput({Name=axis.." Coordinate",Placeholder=axis,Default="",Flag="CoordinateTeleport"..axis,Callback=function(v) values[axis]=tostring(v) end})
+        end
+        card:CreateButton({Name="Use Current Coordinates",Callback=function()
+            local root=player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+            if not root then return end
+            for _,axis in ipairs({"X","Y","Z"}) do values[axis]=string.format("%.3f",root.Position[axis]) fields[axis]:Set(values[axis]) end
+        end})
+        local function executeCoordinates(x,y,z)
+            x,y,z=tonumber(x),tonumber(y),tonumber(z)
+            for _,v in ipairs({x or 0/0,y or 0/0,z or 0/0}) do if v~=v or math.abs(v)>1000000 then return false,"Enter finite numeric X, Y and Z coordinates" end end
+            return travel("Custom Coordinates",Vector3.new(x,y,z))
+        end
+        card:CreateButton({Name="Teleport to Coordinates",Callback=function()
+            local ok,why=executeCoordinates(values.X,values.Y,values.Z)
+            if not ok then travelStatus:SetText("Teleport: "..tostring(why)) end
+        end})
+        card:CreateParagraph({Title="Safe Coordinate Landing",Content="Streams the destination, checks dry ground and body clearance, then places your character at the nearest safe landing."})
+        getgenv().SNHubTeleportCoordinates=executeCoordinates
+    end)();
     tpTab:CreateButton({Name="Refresh Places",Callback=function() refreshCatalog() refreshOptions() end})
     tpTab:CreateButton({Name="Return to Previous Position",Callback=function()
         if not lastPlace then setStatus("no previous position saved") return end
@@ -8061,6 +8189,102 @@ pcall(function()
     simpleFetch=mobileSupport.requireIsolated(RS.shared.modules.SimpleFetchQuests)
     questProps=mobileSupport.requireIsolated(RS.shared.modules.library.questProps)
 end)
+
+-- Read inactive/claimed quests without requesting secret data for future stages.
+do
+    if questShared and questCatalog then
+        local native=questShared
+        local view=setmetatable({secretCache={},pending={},retryAt={}}, {__index=native})
+        function view:ReadDataPath(p,path)
+            local stats=workspace:FindFirstChild("PlayerStats")
+            local holder=stats and stats:FindFirstChild(p.Name)
+            local branch=holder and holder:FindFirstChild("T")
+            local node=branch and branch:FindFirstChild(p.Name)
+            if path==nil then return node end
+            for part in tostring(path):gmatch("[^%.]+") do node=node and node:FindFirstChild(part) end
+            return node
+        end
+        function view:GetQuestData(p,id)
+            local base=questCatalog[id]
+            if not base then return nil end
+            if not base.IsSecret then return native:GetQuestData(p,id) end
+            if self.secretCache[id] then return self.secretCache[id] end
+            local active=self:ReadDataPath(p,"QuestActive")
+            if not (active and active:FindFirstChild(id)) then return base end
+            if not self.pending[id] and os.clock()>=(self.retryAt[id] or 0) then
+                self.pending[id]=true
+                task.spawn(function()
+                    local remote=net:FindFirstChild("RF/GetActiveQuestData")
+                    local ok,data=pcall(function() return remote and remote:InvokeServer(id) end)
+                    if ok and type(data)=="table" and alive() then
+                        local merged=table.clone(base)
+                        for key,value in pairs(data) do merged[key]=value end
+                        if merged.DisplayList then merged.List=merged.DisplayList merged.DisplayList=nil end
+                        merged.IsSecret=nil
+                        self.secretCache[id]=merged
+                    end
+                    self.pending[id]=nil
+                    self.retryAt[id]=os.clock()+5
+                end)
+            end
+            return nil
+        end
+        function view:IsRewardCollected(p,id)
+            local f=self:ReadDataPath(p,"QuestFinished")
+            return f~=nil and f:FindFirstChild(id)~=nil
+        end
+        function view:IsStarted(p,id)
+            local f=self:ReadDataPath(p,"QuestActive")
+            return f~=nil and f:FindFirstChild(id)~=nil
+        end
+        function view:GetObjectiveInstance(p,id,index)
+            local f=self:ReadDataPath(p,"QuestActive")
+            local record=f and f:FindFirstChild(id)
+            if not record then return nil end
+            if type(index)=="string" and not tonumber(index) then return record:FindFirstChild(index) end
+            local data=self:GetQuestData(p,id)
+            local objective=data and data.List and data.List[tonumber(index)]
+            if not objective then return nil end
+            if objective[1]=="DataInstanceValue" then return self:ReadDataPath(p,objective[2]) end
+            return record:FindFirstChild(tostring(index))
+        end
+        function view:GetObjectiveValue(p,id,index)
+            local node=self:GetObjectiveInstance(p,id,index)
+            if node and node:IsA("ValueBase") then return node.Value end
+            return nil
+        end
+        function view:objectiveDone(p,id,index,objective)
+            local value=self:GetObjectiveValue(p,id,index)
+            local goal=objective[1]=="DataInstanceValue" and objective[3] or objective[2]
+            if type(value)=="number" and type(goal)=="number" then return value>=goal end
+            return value~=nil and value==goal
+        end
+        function view:IsFinished(p,id)
+            if not self:IsStarted(p,id) then return false end
+            local data=self:GetQuestData(p,id)
+            if not (data and data.List) then return false end
+            for i,obj in ipairs(data.List) do if not self:objectiveDone(p,id,i,obj) then return false,i end end
+            return true
+        end
+        function view:GetState(p,id)
+            if self:IsRewardCollected(p,id) then return 4 end
+            local old=self:ReadDataPath(p,"Quests")
+            if old and old:FindFirstChild(id) then return native:GetState(p,id) end
+            if not self:IsStarted(p,id) then return 1 end
+            return self:IsFinished(p,id) and 3 or 2
+        end
+        function view:IsFinishedOrClaimed(p,id) return self:IsRewardCollected(p,id) or self:IsFinished(p,id) end
+        function view:GetActiveObjectives(p,id)
+            local out={}
+            local data=self:GetQuestData(p,id)
+            for i,obj in ipairs(data and data.List or {}) do if not self:objectiveDone(p,id,i,obj) then out[#out+1]=i end end
+            return out
+        end
+        questShared=view
+        mobileSupport.questView=view
+        getgenv().SNHubQuestView=view
+    end
+end
 do
     local model=(function()
 local M={}
@@ -10193,7 +10417,7 @@ pcall(function() glideQS=require(RS.shared.modules.QuestShared) end)
 if not glideDataCtrl then pcall(function() glideDataCtrl=mobileSupport.requireIsolated(RS.client.legacyControllers.DataController) end) end
 if not glideTTC then pcall(function() glideTTC=mobileSupport.requireIsolated(RS.client.legacyControllers.TimeTrialController) end) end
 if not glideCtrl then pcall(function() glideCtrl=mobileSupport.requireIsolated(RS.client.legacyControllers.Items.GliderController) end) end
-glideQS=glideQS or questShared
+glideQS=questShared or glideQS
 local trialReqRF=net:FindFirstChild("RF/TimeTrials/Request")
 local trialEndRE=net:FindFirstChild("RE/TimeTrials/End")
 local bpEquipRE=net:FindFirstChild("RE/Backpack/Equip")
@@ -10408,73 +10632,22 @@ local function refreshGlideStatus()
 end
 
 local function talkToSongstress(shouldContinue,maxSteps)
-    local c=player.Character
-    local root=c and c:FindFirstChild("HumanoidRootPart")
-    local h=c and c:FindFirstChildOfClass("Humanoid")
-    if not (c and root and h) or h.Health<=0 then return false,"character is not ready" end
-    if h.SeatPart then h.Sit=false task.wait(0.25) end
-    safeRequestStream(SONGSTRESS_POS, 0.35)
-    root.Anchored=false
-    c:PivotTo(CFrame.new(SONGSTRESS_POS+Vector3.new(-4,2,0)))
-    root.AssemblyLinearVelocity=Vector3.zero
-    safeRequestStream(SONGSTRESS_POS, 0.35)
-    task.wait(0.6)
-    root.Anchored=false
-    local npc
-    local dl=os.clock()+4
-    repeat
-        local npcs=workspace:FindFirstChild("world") and workspace.world:FindFirstChild("npcs")
-        for _,m in ipairs(npcs and npcs:GetDescendants() or {}) do
-            if m:IsA("Model") and m.Name=="Mysterious Songstress" then npc=m break end
-        end
-        if not npc then task.wait(0.25) end
-    until npc or not shouldContinue() or os.clock()>=dl
-    if not npc then return false,"Mysterious Songstress NPC not loaded yet" end
-    local np=npc:FindFirstChild("HumanoidRootPart") or npc.PrimaryPart
-    if np then
-        c:PivotTo(CFrame.new(np.Position+Vector3.new(-3.8,1.5,0)))
-        root.AssemblyLinearVelocity=Vector3.zero
-        task.wait(0.2)
+    if not shouldContinue() then return false,"Stopped" end
+    local npc=questNpc(questCatalog.Aria_MusicalFish2,{Location="Underground Music Venue"})
+    if not npc then
+        safeRequestStream(SONGSTRESS_POS,.5)
+        local moved,why=teleportTo(SONGSTRESS_POS,SONGSTRESS_POS.Y-36)
+        if not moved then return false,"Songstress entry: "..tostring(why) end
+        local deadline=os.clock()+4
+        repeat
+            task.wait(.2)
+            npc=questNpc(questCatalog.Aria_MusicalFish2,{Location="Underground Music Venue"})
+        until npc or not shouldContinue() or os.clock()>deadline
     end
-    local pr=npc:FindFirstChildWhichIsA("ProximityPrompt",true)
-    if not pr then return false,"Mysterious Songstress prompt not found" end
-    local function getRealOptions()
-        local pg=player:FindFirstChildOfClass("PlayerGui")
-        local optGui=pg and pg:FindFirstChild("options")
-        local sz=optGui and optGui:FindFirstChild("safezone")
-        if not (optGui and optGui.Enabled and sz) then return {} end
-        local rows={}
-        for _,row in ipairs(sz:GetChildren()) do
-            if row:IsA("GuiObject") and row.Visible and string.lower(row.Name)~="template" then
-                local btn=row:FindFirstChild("button") or row:FindFirstChildWhichIsA("GuiButton")
-                local lbl=row:FindFirstChild("text",true)
-                local txt=lbl and lbl:IsA("TextLabel") and lbl.Text:gsub("<[^>]+>","") or ""
-                if btn and txt~="" then table.insert(rows,{row=row.Name,btn=btn,text=txt}) end
-            end
-        end
-        table.sort(rows,function(a,b) return a.row<b.row end)
-        return rows
-    end
-    activatePrompt(pr)
-    task.wait(0.85)
-    for _=1,(maxSteps or 5) do
-        if not shouldContinue() then break end
-        local opts=getRealOptions()
-        if #opts==0 then break end
-        local pick=nil
-        for _,o in ipairs(opts) do
-            local lt=string.lower(o.text)
-            if not (lt:find("maybe later",1,true) or lt:find("nevermind",1,true) or lt:find("bye",1,true) or lt:find("no thanks",1,true)) then
-                pick=o break
-            end
-        end
-        pick=pick or opts[1]
-        if pick and pick.btn then
-            pcall(activateGuiButton,pick.btn)
-        end
-        task.wait(0.85)
-    end
-    return true
+    if not npc then return false,"Mysterious Songstress is not streamed" end
+    local ml=getgenv().SNHubMasterlineML
+    if not (ml and ml.interactNpc) then return false,"Native dialog helper is unavailable" end
+    return ml.interactNpc(npc,nil,shouldContinue)
 end
 
 local function findTrebleBassZone()
@@ -10827,41 +11000,36 @@ local function runAboveCloudsTimeTrial(shouldContinue,report)
     return resRun,msgRun
 end
 
-local function farmPinionStageFish(fishList,locList,checkDoneFn,report,stageLabel,pct)
-    report(stageLabel.." -> routing to "..tostring(locList[1]).."...",pct)
-    local mlApi=getgenv().SNHubMasterlineML
-    local okR,whyR=false,"router not ready"
-    if mlApi and type(mlApi.directTeleportToWaterZone)=="function" then
-        okR,whyR=mlApi.directTeleportToWaterZone(locList[1])
-    else
-        local router=getgenv().SNHubRouteToWaterSpot
-        if type(router)=="function" then okR,whyR=router(fishList,locList,false) end
-    end
-    if not okR then return false,tostring(whyR) end
-    snapFishFilter.enabled=false
-    if SN.Flags.ReelControlEnabled and not SN.Flags.ReelControlEnabled:Get() then SN.Flags.ReelControlEnabled:Set(true) end
-    if SN.Flags.AutoFullReelBar and not SN.Flags.AutoFullReelBar:Get() then SN.Flags.AutoFullReelBar:Set(true) end
-    if SN.Flags.InstantCast and not SN.Flags.InstantCast:Get() then SN.Flags.InstantCast:Set(true) end
-    if SN.Flags.InstantShake and not SN.Flags.InstantShake:Get() then task.spawn(function() SN.Flags.InstantShake:Set(true) end) end
-    if SN.Flags.ReelBooster and not SN.Flags.ReelBooster:Get() then SN.Flags.ReelBooster:Set(true) end
-    selectedZone="Current Spot"
-    zoneDropdown:Set("Current Spot",true)
-    if not autoFishingToggle:Get() then
-        task.spawn(function() autoFishingToggle:Set(true) end)
-        local wOn=os.clock()+1.5
-        repeat task.wait(0.05) until autoFishingToggle:Get() or not alive() or os.clock()>=wOn
-    end
-    while alive() do
-        if checkDoneFn() then
+local function farmPinionStageFish(fishList,locList,checkDoneFn,report,stageLabel,pct,shouldContinue)
+    local ml=getgenv().SNHubMasterlineML
+    if not (ml and ml.startFishingAt) then return false,"Quest fishing router is unavailable" end
+    local function active() return alive() and (not shouldContinue or shouldContinue()) end
+    if not active() then return false,"Stopped" end
+    report(stageLabel.." -> preparing gear and routing to "..tostring(locList[1]).."...",pct)
+    local ok,why=ml.startFishingAt(fishList,locList,false,ml.scanState(),active)
+    if not ok then return false,tostring(why) end
+    local routedCharacter=player.Character
+    while active() do
+        if checkDoneFn() then ml.stopFishingAndSell(true) return true,"Server objective / required inventory confirmed" end
+        local c=player.Character
+        local h=c and c:FindFirstChildOfClass("Humanoid")
+        if not h or h.Health<=0 or not player:FindFirstChildOfClass("Backpack") then
             if autoFishingToggle:Get() then autoFishingToggle:Set(false) end
-            return true,"Stage objective complete!"
+            routedCharacter=nil
+        elseif c~=routedCharacter then
+            report(stageLabel.." -> respawn detected; restoring gear and target zone...",pct)
+            local restored,reason=ml.startFishingAt(fishList,locList,false,ml.scanState(),active)
+            if not restored then ml.stopFishingAndSell(true) return false,tostring(reason) end
+            routedCharacter=c
+        else
+            ml.checkOxygenAndSafety(active,locList[1])
+            ml.fishingWatchdogTick(active,locList[1])
+            if not autoFishingToggle:Get() then task.spawn(function() autoFishingToggle:Set(true) end) end
         end
-        if mlApi and type(mlApi.keepDirectPositionTick)=="function" then pcall(mlApi.keepDirectPositionTick) end
-        if not autoFishingToggle:Get() then task.spawn(function() autoFishingToggle:Set(true) end) end
-        task.wait(1.0)
+        task.wait(1)
     end
-    if autoFishingToggle:Get() then autoFishingToggle:Set(false) end
-    return false,"stopped"
+    ml.stopFishingAndSell(true)
+    return false,"Stopped"
 end
 
 local function runAutoGlidingFullQuest(shouldContinue,externalCb)
@@ -10884,13 +11052,6 @@ local function runAutoGlidingFullQuest(shouldContinue,externalCb)
     -- Stages 1 & 2 (Auto-skipped if Hang Glider or Above the Clouds is already unlocked!)
     if not p.done[2] and not p.done[3] then
         local canStartTrial=p.hasHG
-        if not canStartTrial and trialReqRF then
-            local okReq,resReq=pcall(function() return trialReqRF:InvokeServer("AboveTheClouds") end)
-            if okReq and resReq==true then
-                canStartTrial=true
-                if trialEndRE then pcall(function() trialEndRE:FireServer("AboveTheClouds",false,0) end) end
-            end
-        end
 
         if not canStartTrial then
             local attempts=0
@@ -10912,8 +11073,26 @@ local function runAutoGlidingFullQuest(shouldContinue,externalCb)
                         if not okF then return false,whyF end
                     end
                 end
-                -- Stage 2: Turn in Musical Fish to Mysterious Songstress for Hang Glider
-                report("Resuming Stage 2/6: Turning in Musical Fish for Hang Glider...",30)
+                -- A completed catch quest does not imply the musical fish is still owned.
+                p=scanPinionProgress()
+                if p.mfCount==0 and not p.done[2] then
+                    report("Stage 2 needs a held musical fish; catching Pufferflute at Crystal Cove...",22)
+                    if SN.Flags.AutoSell and SN.Flags.AutoSell:Get() then SN.Flags.AutoSell:Set(false) end
+                    local ml=getgenv().SNHubMasterlineML
+                    local caught,why
+                    if ml and ml.depthsGateOpen and ml.depthsGateOpen() then
+                        caught,why=farmPinionStageFish({},{"Crystal Cove"},function()
+                            return countAnyMusicalFish()>0 or not shouldContinue()
+                        end,report,"Stage 2: replacement musical fish",24,shouldContinue)
+                    else
+                        report("The Depths gate is closed; recovering Treble Bass at accessible Moosewood...",24)
+                        caught,why=farmTrebleBassWithMoosewoodBoat(shouldContinue,report)
+                    end
+                    if not caught then return false,why end
+                end
+                if not shouldContinue() then return false,"Stopped" end
+                -- Stage 2: demonstrate the held musical fish beside the native Songstress.
+                report("Resuming Stage 2/6: Demonstrating musical fish beside the Songstress...",30)
                 local mTool
                 for _,mName in ipairs(MUSICAL_FISH_NAMES) do
                     mTool=equipInventoryItemByName(mName)
@@ -10976,7 +11155,7 @@ local function runAutoGlidingFullQuest(shouldContinue,externalCb)
                 if not shouldContinue() then return true end
                 local curP=scanPinionProgress()
                 return curP.done[4] or curP.states[4]==3 or countFishInInventory("Harmonic Dove")>beforeDove
-            end,report,"Resuming Stage 4/6: Catching Harmonic Dove (Above the Clouds)",62)
+            end,report,"Resuming Stage 4/6: Catching Harmonic Dove (Above the Clouds)",62,shouldContinue)
             if not okD then return false,whyD end
         end
         if shouldContinue() and not ownedRod("Pinion's Aria") then
@@ -11010,7 +11189,7 @@ local function runAutoGlidingFullQuest(shouldContinue,externalCb)
                     report(string.format("Resuming Stage 5/6: Crystal Cove catches %d/42 with Pinion's Aria",math.min(42,curP.tutCount)),pct5)
                 end
                 return curP.done[5] or curP.states[5]==3 or curP.tutCount>=42
-            end,report,string.format("Resuming Stage 5/6: Crystal Cove (%d/42 catches) with Pinion's Aria",p.tutCount),75)
+            end,report,string.format("Resuming Stage 5/6: Crystal Cove (%d/42 catches) with Pinion's Aria",p.tutCount),75,shouldContinue)
             if not okTut then return false,whyTut end
         end
         if shouldContinue() then
@@ -11031,8 +11210,9 @@ local function runAutoGlidingFullQuest(shouldContinue,externalCb)
     end
 
     local finalP=scanPinionProgress()
-    report("Pinion's Aria Complete! ["..finalP.badges.."]",finalP.pct)
-    return true,"Pinion's Aria resumed & completed ("..finalP.completed.."/6)!"
+    local complete=finalP.allDone or (not glideFullPinionChain and finalP.gliderDone)
+    report((complete and "Pinion's Aria Complete! [" or "Waiting for native quest progress [")..finalP.badges.."]",finalP.pct)
+    return complete,complete and "Pinion's Aria server completion confirmed" or ("Still at "..finalP.resumeDesc.."; remaining objectives are not complete")
 end
 
 glideCard:CreateToggle({Name="Full Pinion's Aria Questline (Glider + Rod + Tutorial)",Default=true,Flag="PinionFullChain",Callback=function(on)
@@ -11057,10 +11237,24 @@ glideCard:CreateToggle({Name="Auto Pinion's Aria / Gliding (Auto-Resume)",Defaul
         pcall(refreshGlideStatus)
         return
     end
-    local ok,msg=runAutoGlidingFullQuest(function() return active() and alive() end)
-    SN:Notify({Title="Auto Pinion's Aria",Content=tostring(msg),Duration=6})
-    refreshGlideStatus()
-    if alive() and SN.Flags.AutoGlidingFullQuest and SN.Flags.AutoGlidingFullQuest:Get() then
+    for _,name in ipairs({"AutoLayerQuest","AutoMasterlineRod","AutoMarianaTrials","AutoMerlinQuest","AutoEvent","FastLevelFarm","TopCoinFarm"}) do
+        local f=SN.Flags[name] if f and f:Get() then f:Set(false) end
+    end
+    local completed=false
+    local lastMessage
+    while active() and alive() do
+        local ok,msg=runAutoGlidingFullQuest(function() return active() and alive() end)
+        if not active() or not alive() then return end
+        refreshGlideStatus()
+        if ok then completed=true break end
+        if msg~=lastMessage then
+            glideStatus:SetText("Pinion's Aria: "..tostring(msg))
+            lastMessage=msg
+        end
+        for _=1,10 do if not active() or not alive() then return end task.wait(1) end
+    end
+    if completed and active() and alive() then
+        SN:Notify({Title="Auto Pinion's Aria",Content="Native quest completion confirmed",Duration=6})
         SN.Flags.AutoGlidingFullQuest:Set(false,true)
     end
 end})
@@ -13553,6 +13747,12 @@ local mlNeedRow=mlCtrlCard:CreateActionRow({
 })
 local mlCard=mlTab:CreateSection("Masterline Progress & Roadmap",2)
 local mlStatus=mlCard:CreateLabel("Masterline Rod: ready · click Check Progress or toggle ON")
+do
+    local setText=mlStatus.SetText
+    mlStatus.SetText=function(self,text)
+        if mobileSupport.actionAllowed() or tostring(text)=="Masterline Rod: OFF" then return setText(self,text) end
+    end
+end
 local mlBestiaryBar=mlCard:CreateProgress({Name="Bestiary Completion (Requires 100%)",Value=0,Max=100})
 local mlJournalBar=mlCard:CreateProgress({Name="Rod Journal Completion (Requires 100%)",Value=0,Max=100})
 local mlOverallBar=mlCard:CreateProgress({Name="Overall Masterline Rod Progress",Value=0,Max=100})
@@ -13697,6 +13897,7 @@ pcall(function()
 end)
 local mlLastWorkText=""
 local function mlUpdateWork(stage,taskName,needText,actionText)
+    if not mobileSupport.actionAllowed() and stage~="Stopped (OFF)" then return end
     local isOn=SN.Flags.AutoMasterlineRod and SN.Flags.AutoMasterlineRod:Get()==true
     local sellOn=SN.Flags.AutoSell and SN.Flags.AutoSell:Get()==true
     local fishOn=autoFishingToggle and autoFishingToggle:Get()==true
@@ -15079,6 +15280,9 @@ function ML.routeExactZone(zone)
         end
     end
     if stand and water then
+        if mobileSupport.navigation.isSubmerged(stand) then return false,"The verified bank is underwater; teleport cancelled" end
+        -- Bank candidates are bounded to the verified pool surface height and line of sight.
+        -- Underground regions such as Bellona are open above; a ceiling is not required.
         local c=player.Character
         local h=c and c:FindFirstChildOfClass("Humanoid")
         local root=c and c:FindFirstChild("HumanoidRootPart")
@@ -15124,7 +15328,7 @@ function ML.keepDirectPositionTick()
     if root and root.Anchored then root.Anchored=false end
 end
 
-local function mlStartBoatFishingAt(fishNames,locationNames,allowSell,state,ownerActive)
+local function mlStartBoatFishingAt(fishNames,locationNames,allowSell,state,ownerActive,options)
     local shouldSell=(allowSell==true) or (mlAutoSellWhileFish==true)
     mlSetAutoSell(shouldSell,state)
     local activeFn=ownerActive or function() return alive() and SN.Flags.AutoMasterlineRod and SN.Flags.AutoMasterlineRod:Get()==true end
@@ -15169,7 +15373,7 @@ local function mlStartBoatFishingAt(fishNames,locationNames,allowSell,state,owne
     end
 
     -- Sync target fish's required Weather & Day/Night via Auto Weather/Time Totems (buy & use if needed)!
-    if targetName and ML.autoWeatherTotem and type(ML.ensureWeatherAndTimeForFish)=="function" then
+    if targetName and ML.autoWeatherTotem and not (options and options.skipWeather) and type(ML.ensureWeatherAndTimeForFish)=="function" then
         pcall(ML.ensureWeatherAndTimeForFish,targetName,activeFn,state)
     end
 
@@ -15403,6 +15607,15 @@ local function mlInteractNpc(npcModel,preferredPhrase,activeFn)
     local prompt=npcModel:FindFirstChild("dialogprompt",true) or npcModel:FindFirstChildWhichIsA("ProximityPrompt",true)
     local part=npcModel:FindFirstChild("HumanoidRootPart") or npcModel:FindFirstChildWhichIsA("BasePart",true)
     if not (prompt and part) then return false,"NPC prompt unavailable" end
+    local link=player.Character and player.Character:FindFirstChild("dialoglink")
+    if (not link or link.Value~=npcModel) and type(getconnections)=="function" and type(getfenv)=="function" then
+        for _,connection in ipairs(getconnections(events.dialogstart.OnClientEvent)) do
+            if connection.Function then
+                local ok,env=pcall(getfenv,connection.Function)
+                if ok and env and type(env.EndDialog)=="function" then pcall(env.EndDialog,"Walked Away") end
+            end
+        end
+    end
     local held=player.Character and player.Character:FindFirstChildOfClass("Tool")
     mlStopFishingAndSell()
     local moved,why=approachShop(npcModel,part,prompt)
@@ -15412,7 +15625,9 @@ local function mlInteractNpc(npcModel,preferredPhrase,activeFn)
     end
     if not moved then return false,why end
     task.wait(0.25)
-    local pOk,pErr=activatePrompt(prompt)
+    local existingLink=player.Character and player.Character:FindFirstChild("dialoglink")
+    local pOk,pErr=true,nil
+    if not existingLink or existingLink.Value~=npcModel then pOk,pErr=activatePrompt(prompt) end
     if not pOk then return false,pErr end
     local deadline=os.clock()+30
     local clicks=0
@@ -15472,6 +15687,7 @@ local function mlInteractNpc(npcModel,preferredPhrase,activeFn)
             clicks+=1
             task.wait(0.8)
         else
+            if clicks>0 and not (player.Character and player.Character:FindFirstChild("dialoglink")) then break end
             task.wait(0.2)
         end
     end
@@ -15479,6 +15695,7 @@ local function mlInteractNpc(npcModel,preferredPhrase,activeFn)
 end
 
 local function mlBuyRodByName(rodName,rodData)
+    if not mobileSupport.actionAllowed() then return false,"Stopped automation session" end
     if mlOwnsRod(rodName) then return true,"already owned" end
     mlStopFishingAndSell()
     local ok,detail=withPurchase(function()
@@ -16201,53 +16418,105 @@ function ML.ensureGearOwnedAndEquipped(gearList,activeFn,state)
     return true,"gear ready ✓"
 end
 
+function ML.depthsGateOpen(force)
+    local cache=ML.depthsDoorState
+    if not force and cache and os.clock()-cache.at<2 then return cache.open end
+    local remote=net:FindFirstChild("RF/GetDoorState")
+    local ok,value=pcall(function() return remote and remote:InvokeServer("TheDepthsGate") end)
+    if ok and type(value)=="boolean" then ML.depthsDoorState={open=value,at=os.clock()} return value end
+    return cache and cache.open==true or false
+end
+function ML.prepareDepthsAccess(activeFn,state)
+    if ML.depthsGateOpen() then return true,"The Depths gate is confirmed open" end
+    state=state or mlScanState()
+    local missing=state.missingByLoc and state.missingByLoc.Vertigo or {}
+    if #missing>0 then
+        local normal=ML.splitNormalAndEventFish(missing)
+        if #normal>0 then
+            local target=normal[1]
+            mlUpdateWork("The Depths prerequisite","Vertigo: "..target,"Complete the native Vertigo bestiary before opening the gate","Capturing the missing prerequisite with its native method")
+            local ok,why=mlStartBoatFishingAt({target},{"Vertigo"},false,state,activeFn,{skipWeather=true})
+            if not ok then return false,why end
+            local deadline=os.clock()+120
+            repeat
+                local support=getgenv().SNHubProgression
+                if support and support.Tick then
+                    local worked,reason=support.Tick(activeFn)
+                    if not worked then mlStopFishingAndSell(true) return false,reason end
+                end
+                ML.checkOxygenAndSafety(activeFn,"Vertigo")
+                local discovered=false
+                if mlBestiaryMod then pcall(function() discovered=mlBestiaryMod:IsFishDiscovered(player,target,false) end) end
+                if discovered then break end
+                task.wait(1)
+            until not activeFn() or not alive() or os.clock()>deadline
+            mlStopFishingAndSell(true)
+            return false,"Vertigo prerequisite updated; remaining access objectives will resume automatically"
+        end
+        local wanted={missingFish={}}
+        for _,name in ipairs(missing) do wanted.missingFish[#wanted.missingFish+1]={name=name} end
+        local hunt=ML.findNeededLiveHunt(wanted)
+        if hunt then ML.farmLiveHunt(hunt,activeFn,state) return false,"Required Vertigo event session finished; rechecking access" end
+        return false,"The Depths gate is locked: waiting for its missing Vertigo event fish ("..table.concat(missing,", ")..")"
+    end
+    if mlCountItem("The Depths Key")==0 then
+        local ok,why=mlStartBoatFishingAt({"The Depths Key"},{"Vertigo"},false,state,activeFn,{skipWeather=true})
+        if not ok then return false,why end
+        local deadline=os.clock()+120
+        repeat ML.fishingWatchdogTick(activeFn,"Vertigo") task.wait(1) until mlCountItem("The Depths Key")>0 or not activeFn() or not alive() or os.clock()>deadline
+        mlStopFishingAndSell(true)
+        if mlCountItem("The Depths Key")==0 then return false,"Waiting for The Depths Key from Vertigo" end
+    end
+    if not activeFn() then return false,"Stopped" end
+    safeRequestStream(ML.AREA_COORDS.Vertigo,.6)
+    local gate
+    for _,v in ipairs(CollectionService:GetTagged("TheDepthsKey")) do if v:IsDescendantOf(workspace) then gate=v break end end
+    if not gate then
+        local moved,why=teleportTo(ML.AREA_COORDS.Vertigo,ML.AREA_COORDS.Vertigo.Y-36)
+        if not moved then return false,why end
+        safeRequestStream(ML.AREA_COORDS.Vertigo,.6)
+        for _,v in ipairs(CollectionService:GetTagged("TheDepthsKey")) do if v:IsDescendantOf(workspace) then gate=v break end end
+    end
+    if not gate then return false,"The native Depths gate is not streamed yet" end
+    local prompt=gate:FindFirstChildWhichIsA("ProximityPrompt",true)
+    local part=gate:IsA("BasePart") and gate or gate:FindFirstChildWhichIsA("BasePart",true)
+    if prompt and part then
+        local moved,why=approachShop(gate,part,prompt)
+        if not moved then return false,why end
+    end
+    if not ML.equipToolByName("The Depths Key") then return false,"The Depths Key could not be equipped" end
+    local remote=net:FindFirstChild("RF/RequestOpenTheDepthsGate")
+    if remote and activeFn() then remote:InvokeServer() elseif prompt then activatePrompt(prompt) end
+    task.wait(.5)
+    local opened=ML.depthsGateOpen(true)
+    return opened,opened and "The server confirmed The Depths gate is open" or "The server has not confirmed The Depths gate opening"
+end
 function ML.ensureIslandUnlocked(locName,activeFn,state)
-    if not ML.autoUnlockAreas then return true,"area auto-unlock disabled" end
     local low=string.lower(tostring(locName or ""))
+    if not ML.autoUnlockAreas then
+        if (low:find("the depths",1,true) or low:find("crystal cove",1,true)) and not ML.depthsGateOpen() then return false,"The Depths gate is locked; enable automatic area prerequisites to continue" end
+        return true,"area auto-unlock disabled"
+    end
+    if low:find("oscar",1,true) then
+        local c=player.Character
+        if c and c:GetAttribute("BlockDeterioration")==true then return true,"Amulet protection confirmed" end
+        if mlCountItem("Amulet")==0 and questShared:GetState(player,"DeadMansTale")~=4 then
+            local ok,why=mlRunQuestRod({name="Oscar's Locker Access",plan={"DeadMansTale"},level=250},activeFn,state)
+            return false,why or (ok and "Amulet quest advanced; entry will retry from server state" or "Dead Man's Tale is still required")
+        end
+        local equip=getgenv().SNHubEquipSurvival
+        if equip then pcall(equip,"Decay") end
+        return c and c:GetAttribute("BlockDeterioration")==true,"Amulet protection must be active before entering Oscar's Locker"
+    end
     -- 1. Keeper's Altar (Statue of Sovereignty Elevator Token 400 C$)
     if low:find("keepers altar",1,true) or low:find("keeper's altar",1,true) then
         local elRF=net:FindFirstChild("RF/ElevatorPrompt/RequestTeleport")
         if elRF then pcall(function() elRF:InvokeServer() end) end
         return true,"Keeper's Altar ready"
     end
-    -- 2. The Depths (requires Vertigo 100% Bestiary + The Depths Key -> OpenTheDepthsGate!)
-    if low=="the depths" or low:find("the depths",1,true) then
-        if state and state.missingByLoc and #(state.missingByLoc.Vertigo or {})>0 then
-            return false,"PREREQ_VERTIGO_100"
-        end
-        local gateOpen=ML.readLegacyPath("GatesOpened.TheDepthsGate")==true or ML.readLegacyPath("Cache.TheDepthsGate")==true
-        if not gateOpen then
-            if mlCountItem("The Depths Key")<=0 then
-                mlStatus:SetText("Masterline [Unlock The Depths]: fishing The Depths Key at Vertigo...")
-                mlUpdateWork("Area Unlock · The Depths","Obtain The Depths Key","Vertigo 100% ✓ · Need 1x The Depths Key","Fishing Vertigo for The Depths Key -> opening gate")
-                local okF=mlStartBoatFishingAt({"The Depths Key"},{"Vertigo"},false,state,activeFn)
-                if okF then
-                    local t0=os.clock()
-                    while activeFn() and alive() and mlCountItem("The Depths Key")<=0 and os.clock()-t0<180 do
-                        ML.keepDirectPositionTick()
-                        ML.fishingWatchdogTick(activeFn,"Vertigo")
-                        task.wait(1.0)
-                    end
-                    mlStopFishingAndSell()
-                end
-            end
-            if mlCountItem("The Depths Key")>0 then
-                mlStopFishingAndSell()
-                ML.equipToolByName("The Depths Key")
-                local openRF=net:FindFirstChild("RF/RequestOpenTheDepthsGate")
-                if openRF then pcall(function() openRF:InvokeServer() end) task.wait(0.6) end
-                for _,inst in ipairs(CollectionService:GetTagged("TheDepthsKey")) do
-                    local pr=inst:FindFirstChildWhichIsA("ProximityPrompt",true)
-                    local pos=inst:IsA("BasePart") and inst.Position or (inst:IsA("Model") and inst:GetPivot().Position)
-                    if pr and pos then
-                        pcall(teleportTo,pos+Vector3.new(0,3,0),pos.Y-25)
-                        task.wait(0.25)
-                        pcall(activatePrompt,pr)
-                    end
-                end
-            end
-        end
-        return true,"The Depths unlocked"
+    -- Crystal Cove shares the native Depths gate permission.
+    if low:find("the depths",1,true) or low:find("crystal cove",1,true) then
+        return ML.prepareDepthsAccess(activeFn,state)
     end
     -- 3. Brine Pool (requires Advanced Diving Gear + Reinforced Rod so line never melts!)
     if low:find("brine pool",1,true) then
@@ -17457,28 +17726,13 @@ function ML.solvePuzzleRod(entry,activeFn,state)
         if mlCoins()<750000 then mlEnsureCoins(750000,activeFn,state) end
         return mlBuyRodByName("Rod Of The Depths",entry.data)
     elseif rodName=="Great Rod of Oscar" then
-        if ML.readLegacyPath("QuestFinished.DeadMansTale")~=true then
-            mlStatus:SetText("Masterline [Great Rod of Oscar]: running Dead Man's Tale (DeadManJoe + OscarAmulet)...")
-            if questShared and questCatalog and questCatalog["DeadMansTale"] and questShared:GetState(player,"DeadMansTale")~=4 then
-                pcall(mlRunQuestRod,{name="Great Rod of Oscar",plan={"DeadMansTale"},level=250},activeFn,state)
-            end
-            -- Collect OscarAmulet & unlock OscarsLockerDoor if spawned
-            for _,tag in ipairs({"OscarAmulet","OscarsLockerDoor"}) do
-                for _,inst in ipairs(CollectionService:GetTagged(tag)) do
-                    local pr=inst:IsA("ProximityPrompt") and inst or inst:FindFirstChildWhichIsA("ProximityPrompt",true)
-                    local pos=inst:IsA("BasePart") and inst.Position or (inst:IsA("Model") and inst:GetPivot().Position)
-                    if pr and pr.Enabled and pos then
-                        safeRequestStream(pos,0.35)
-                        pcall(teleportTo,pos+Vector3.new(0,3,0),pos.Y-25)
-                        task.wait(0.25)
-                        pcall(activatePrompt,pr)
-                        task.wait(0.35)
-                    end
-                end
-            end
-        end
-        pcall(teleportTo,ML.AREA_COORDS["Oscar's Locker"],-500)
-        task.wait(0.6)
+        local unlocked,unlockWhy=ML.ensureIslandUnlocked("Oscar's Locker",activeFn,state)
+        if not unlocked then return false,unlockWhy end
+        local travel=getgenv().SNHubTeleportPlace
+        if type(travel)~="function" then return false,"Safe interior navigation is unavailable" end
+        local arrived,arrivalWhy=travel("Oscar's Locker")
+        if not arrived then return false,arrivalWhy end
+        if not activeFn() then return false,"stopped" end
         if mlCoins()<2500000 then mlEnsureCoins(2500000,activeFn,state) end
         return mlBuyRodByName("Great Rod of Oscar",entry.data)
     elseif rodName=="The Boom Ball" then
@@ -17584,7 +17838,8 @@ mlRunQuestRod=function(qrEntry,activeFn,state)
         if not (activeFn() and alive()) then return false,"stopped" end
         local qState=questShared:GetState(player,qid)
         if qState~=4 then
-            local qd=questCatalog[qid]
+            local qd=questShared:GetQuestData(player,qid) or questCatalog[qid]
+            if qState==2 and qd and qd.IsSecret then return false,"Waiting for the server's active quest details: "..qid end
             local minLv=qd and qd.Prerequisites and tonumber(qd.Prerequisites.Level) or 0
             if minLv>mlLevel() then return false,"level too low (requires Lv."..minLv..")" end
             local raw=string.sub(qid,1,4)=="SFQ-" and simpleFetch and simpleFetch[string.sub(qid,5)] or nil
@@ -18560,7 +18815,10 @@ end
 
 -- UI Controls (Dedicated Auto Masterline Rod Tab - Left Column)
 mlCtrlCard:CreateToggle({Name="Auto Masterline Rod (Full Auto)",Default=false,Flag="AutoMasterlineRod",Callback=function(on,active)
+    ML.workerSerial=(ML.workerSerial or 0)+1
+    local workerSerial=ML.workerSerial
     if not on then
+        mobileSupport.cancelInactivePurchase()
         ML.setMonitorVisible(false)
         mlStopFishingAndSell(true)
         mlActiveSpec=nil
@@ -18568,6 +18826,10 @@ mlCtrlCard:CreateToggle({Name="Auto Masterline Rod (Full Auto)",Default=false,Fl
         mlUpdateWork("Stopped (OFF)","-","Auto Masterline Rod toggle turned OFF.","Auto Fishing and Auto Sell stopped safely.")
         return
     end
+    mobileSupport.actionOwners[coroutine.running()]=function() return active() and ML.workerSerial==workerSerial end
+    ML.liveStage="Starting"
+    mlStatus:SetText("Masterline Rod: ON - scanning current progress")
+    mlUpdateWork("Starting","Scanning account progress","Reading replicated quest, inventory and bestiary data","Preparing the next automatic task")
     ML.setMonitorVisible(true)
     -- Enable automatic Oxygen & Environmental Hazard Protection while Masterline runs (keep OaklingGuard OFF so it never spawns a boat!)
     if SN.Flags.InfiniteOxygen and not SN.Flags.InfiniteOxygen:Get() then pcall(function() SN.Flags.InfiniteOxygen:Set(true) end) end
@@ -18934,6 +19196,7 @@ mlCtrlCard:CreateToggle({Name="Auto Masterline Rod (Full Auto)",Default=false,Fl
     end
 
     if type(unsubCatch)=="function" then pcall(unsubCatch) end
+    if not alive() or ML.workerSerial~=workerSerial or (not active() and SN.Flags.AutoMasterlineRod:Get()) then return end
     ML.setMonitorVisible(false)
     mlStopFishingAndSell(true)
     mlActiveSpec=nil
@@ -19076,6 +19339,7 @@ ML.solveSingleRod=function(rodName,activeFn)
     end
     return false,"No automated solver available for "..rodName
 end
+ML.debugState=function() return {activityLock=activityLock,purchaseBusy=purchaseBusy,manualTravelBusy=manualTravelBusy,questRunning=questRunning,workerSerial=ML.workerSerial} end
 getgenv().SNHubMasterlineML=ML
 mlCtrlCard:CreateToggle({Name="Auto Coin Farm When Low on C$ (Moosewood Boat + Auto Sell)",Default=true,Flag="MasterlineAutoCoin",Callback=function(on)
     mlAutoCoinOn=on==true
@@ -19159,6 +19423,8 @@ local okAL,errAL=pcall(function()
     if not qTab then return end
     local alCtrl=qTab:CreateSection("Auto Layer Controls",1)
     local alStat=qTab:CreateSection("Live Layer Progression Status",2)
+    alCtrl:SetOrder(-100)
+    alStat:SetOrder(-99)
     local alStatusLbl=alStat:CreateLabel("Auto Layer: Ready · click Scan or toggle ON")
     local alProgBar=alStat:CreateProgress({Name="Overall Layer Unlock Progress",Value=0,Max=100})
     local alDetailBox=alStat:CreateParagraph({Title="All Multi-Layer Progress (Live PDR)",Content="Scanning live layer progression..."})
@@ -19257,10 +19523,11 @@ local okAL,errAL=pcall(function()
         if not pr or not pr:IsA("ProximityPrompt") or not pr.Enabled then return false,"Native prompt is unavailable" end
         local ml=getML()
         local parent=pr.Parent
-        local model=parent and (parent:IsA("Model") and parent or parent:FindFirstAncestorOfClass("Model"))
+        local model=parent and (parent:IsA("Attachment") and parent.Parent or parent)
         local handle=parent and (parent:IsA("BasePart") and parent or parent:IsA("Attachment") and parent.Parent or model and model:FindFirstChildWhichIsA("BasePart",true))
         if not (model and handle and handle:IsA("BasePart")) then return false,"Native interaction has no physical handle" end
         local required=toolName or pr:GetAttribute("RequiredTool") or pr:GetAttribute("RequiredItem")
+        if not required and pr.ObjectText~="" and ml.countItem(pr.ObjectText)>0 then required=pr.ObjectText end
         if type(required)=="string" and required~="" and not ml.equipToolByName(required) then return false,"Hold the required item: "..required end
         local moved,why=approachShop(model,handle,pr)
         if not moved then return false,why end
@@ -19277,6 +19544,66 @@ local okAL,errAL=pcall(function()
         safeRequestStream(point,0.8)
         local deadline=os.clock()+0.6
         repeat task.wait(0.1) until not alive() or os.clock()>deadline
+    end
+    function AL.bellonaGuardStep(activeFn)
+        local ml=getML()
+        local bs=bellonaState()
+        local needs=false
+        for _,id in ipairs({"Guard1","Guard2","Guard3"}) do
+            if not (bs.RoyalGuards or {})[id] then
+                local q=questShared:GetState(player,"Bellona_"..id)
+                if id=="Guard1" then needs=needs or q==3 or (q==1 and workspace:GetAttribute("WarSurgeActive")~=nil)
+                elseif id=="Guard3" then needs=needs or ml.countItem("Royal Helmet")>0
+                else
+                    needs=needs or q==1
+                    for _,name in ipairs({"Cracked Aegis Shard","Shattered Aegis Shard","Sunken Aegis Shard","Bloodied Aegis Shard","Legionnaire Aegis Shard"}) do needs=needs or ml.countItem(name)>0 end
+                end
+            end
+        end
+        if not needs then return false end
+        ml.stopFishingAndSell(true)
+        local changed=false
+        for _,seed in ipairs({Vector3.new(-9000,-2360,950),Vector3.new(-8990,-2290,220),Vector3.new(-8630,-2345,625)}) do
+            if not (activeFn() and alive()) then return changed,"Stopped" end
+            AL.streamAt(seed)
+            for _,guard in ipairs(AL.liveTagged("BellonaRoyalGuard")) do
+                local id=guard:GetAttribute("GuardId")
+                if guard:GetAttribute("State")~="Default" or (bellonaState().RoyalGuards or {})[id] then continue end
+                for _=1,6 do
+                    if not (activeFn() and alive()) then return changed,"Stopped" end
+                    local qid="Bellona_"..tostring(id)
+                    local q=questShared:GetState(player,qid)
+                    local tool
+                    if id=="Guard1" then
+                        if q~=3 and not (q==1 and workspace:GetAttribute("WarSurgeActive")~=nil) then break end
+                    elseif id=="Guard3" then
+                        if ml.countItem("Royal Helmet")==0 then break end
+                        tool="Royal Helmet"
+                    elseif id=="Guard2" then
+                        for _,name in ipairs({"Cracked Aegis Shard","Shattered Aegis Shard","Sunken Aegis Shard","Bloodied Aegis Shard","Legionnaire Aegis Shard"}) do if ml.countItem(name)>0 then tool=name break end end
+                        if not tool and q~=1 and q~=3 then break end
+                    else break end
+                    local beforeCount=tonumber(ml.readLegacyPath("Cache.Bellona_Guard2_Fragments")) or 0
+                    local beforeHeld=tool and ml.countItem(tool) or 0
+                    local beforeDone=(bellonaState().RoyalGuards or {})[id]==true
+                    alSetAction("Wrath of Olympus","Bellona · "..tostring(id),tool and ("Holding "..tool.." and waiting for confirmed delivery") or "Requesting the native guard quest")
+                    local ok,why=AL.nativePrompt(guard:FindFirstChildWhichIsA("ProximityPrompt",true),tool,activeFn)
+                    if not ok then return changed,why end
+                    local deadline=os.clock()+2.5
+                    local advanced=false
+                    repeat
+                        task.wait(.15)
+                        advanced=questShared:GetState(player,qid)~=q or ((bellonaState().RoyalGuards or {})[id]==true)~=beforeDone
+                            or (tonumber(ml.readLegacyPath("Cache.Bellona_Guard2_Fragments")) or 0)>beforeCount
+                            or (tool and ml.countItem(tool)<beforeHeld)
+                    until advanced or not activeFn() or os.clock()>deadline
+                    if not advanced then return changed,"Guard did not confirm progress; retrying after its prerequisites change" end
+                    changed=true
+                    if (bellonaState().RoyalGuards or {})[id] then break end
+                end
+            end
+        end
+        return changed
     end
     function AL.runBellona(activeFn,state)
         local ml=getML()
@@ -19327,44 +19654,40 @@ local okAL,errAL=pcall(function()
             AL.streamAt(seed)
             act("BellonaShieldFragment",nil,function(v) return not (bellonaState().ShieldFragments or {})[v:GetAttribute("FragmentId")] end)
         end
-        for _,seed in ipairs({Vector3.new(-8630,-2345,625),Vector3.new(-9000,-2360,950),Vector3.new(-8990,-2290,220)}) do
-            if not (activeFn() and alive()) then return false,"Stopped" end
-            AL.streamAt(seed)
-            for _,guard in ipairs(AL.liveTagged("BellonaRoyalGuard")) do
-                local id=guard:GetAttribute("GuardId")
-                if guard:GetAttribute("State")~="Default" or (bellonaState().RoyalGuards or {})[id] then continue end
-                local pr=guard:FindFirstChildWhichIsA("ProximityPrompt",true)
-                if not pr or not pr.Enabled then continue end
-                local tool
-                if id=="Guard3" and ml.countItem("Royal Helmet")>0 then tool="Royal Helmet"
-                elseif id=="Guard2" then
-                    for _,name in ipairs({"Cracked Aegis Shard","Shattered Aegis Shard","Sunken Aegis Shard","Bloodied Aegis Shard","Legionnaire Aegis Shard"}) do if ml.countItem(name)>0 then tool=name break end end
-                end
-                alSetAction("Wrath of Olympus","Bellona · "..tostring(id),tool and ("Holding "..tool.." for the guard") or "Checking the guard's native quest prerequisites")
-                local ok,why=AL.nativePrompt(pr,tool,activeFn)
-                if not ok then blockers[#blockers+1]=tostring(why) end
-                task.wait(0.5)
-            end
-        end
+        local _,guardWhy=AL.bellonaGuardStep(activeFn)
+        if guardWhy then blockers[#blockers+1]=guardWhy end
         if readPdr("WrathOfOlympus.DivineSealsBroken.Bellona")==true then return true,"Server confirmed the Bellona seal" end
         local bs=bellonaState()
-        local missing={}
-        for _,id in ipairs({"Fishing","WarSurge","Lamprey"}) do if not (bs.ShieldFragments or {})[id] then missing[#missing+1]=id end end
-        if #missing>0 or not (bs.RoyalGuards or {}).Guard1 then
+        local fishing=false
+        local targetKey
+        local deadline=os.clock()+180
+        while activeFn() and alive() and os.clock()<deadline do
+            bs=bellonaState()
+            if readPdr("WrathOfOlympus.DivineSealsBroken.Bellona")==true then ml.stopFishingAndSell(true) return true,"Server confirmed the Bellona seal" end
+            local missing={}
+            for _,id in ipairs({"Fishing","WarSurge","Lamprey"}) do if not (bs.ShieldFragments or {})[id] then missing[#missing+1]=id end end
+            local changed,why=AL.bellonaGuardStep(activeFn)
+            if changed or why then fishing=false end
+            if why then blockers[#blockers+1]=why end
+            if not (activeFn() and alive()) then break end
+            bs=bellonaState()
+            if #missing==0 and (bs.RoyalGuards or {}).Guard1 and (bs.RoyalGuards or {}).Guard2 then break end
             local target=(#missing==1 and missing[1]=="Lamprey") and {"Legionnaire Lamprey"} or {}
-            alSetAction("Wrath of Olympus","Bellona · Fishing","Waiting for native fishing drops / War Surge: "..table.concat(missing,", "))
-            local ok,why=ml.startFishingAt(target,{"Bellona's Frenzy of War"},false,state,activeFn)
-            if not ok then return false,"Bellona fishing prerequisite: "..tostring(why) end
-            local before=countTblTrue(bs.ShieldFragments)
-            local deadline=os.clock()+30
-            repeat
-                task.wait(0.25)
-                ml.checkOxygenAndSafety(activeFn,"Bellona's Frenzy of War")
-                ml.fishingWatchdogTick(activeFn,"Bellona's Frenzy of War")
-            until not activeFn() or not alive() or countTblTrue(bellonaState().ShieldFragments)>before
-                or questShared:GetState(player,"Bellona_Guard1")==3 or os.clock()>deadline
-            ml.stopFishingAndSell()
+            local nextKey=target[1] or "Native Bellona drops"
+            if not fishing or targetKey~=nextKey then
+                local ok,why=ml.startFishingAt(target,{"Bellona's Frenzy of War"},false,state,activeFn)
+                if not ok then ml.stopFishingAndSell(true) return false,"Bellona fishing prerequisite: "..tostring(why) end
+                fishing=true targetKey=nextKey
+            end
+            local war=workspace:GetAttribute("WarSurgeActive")~=nil
+            local perfect=tonumber(ml.readLegacyPath("Cache.Bellona_Guard1_PerfectCatches")) or 0
+            local delivered=tonumber(ml.readLegacyPath("Cache.Bellona_Guard2_Fragments")) or 0
+            alSetAction("Wrath of Olympus","Bellona · Fishing",string.format("Fishing on verified ground · shield %d/5 · War Surge %s · perfect catches %d/5 · remaining drops: %s",delivered,war and "ACTIVE" or "waiting for server event",perfect,table.concat(missing,", ")))
+            ml.checkOxygenAndSafety(activeFn,"Bellona's Frenzy of War")
+            ml.fishingWatchdogTick(activeFn,"Bellona's Frenzy of War")
+            task.wait(1)
         end
+        ml.stopFishingAndSell(true)
         bs=bellonaState()
         return readPdr("WrathOfOlympus.DivineSealsBroken.Bellona")==true,string.format("Server confirmed swords %d/5, rack %d/5, fragments %d/5, helmet %s. %s",countTblTrue(bs.SwordsCollected),tonumber(bs.SwordsPlaced) or 0,countTblTrue(bs.ShieldFragments),tostring(bs.HelmetCollected==true),#blockers>0 and blockers[1] or "Remaining guard / War Surge / Lamprey prerequisites will resume on the next pass")
     end
@@ -19463,70 +19786,64 @@ local okAL,errAL=pcall(function()
         end
 
         local function runApollo()
-            alSetAction("Wrath of Olympus","Layer 2 · Apollo","Solving Apollo Instrument & Mirror puzzles...")
-            if not safeTpPos(ml.AREA_COORDS["Apollo's Song of Light"]) then return false,"No safe loaded floor for Apollo's Song of Light" end
-            task.wait(0.6)
-            local instRF=net:FindFirstChild("RF/Apollo/Instrument")
-            if instRF and readPdr("WrathOfOlympus.Apollo.InstrumentPuzzleCompleted")~=true then
-                local instIds={}
-                for _,m in ipairs(CollectionService:GetTagged("ApolloInstrument")) do
-                    local iid=m:GetAttribute("InstrumentId")
-                    if iid~=nil and not table.find(instIds,iid) then table.insert(instIds,iid) end
-                end
-                if #instIds>0 then
-                    alSetAction("Wrath of Olympus","Layer 2 · Apollo","Auto-solving Apollo Instrument sequence ("..#instIds.." instruments)...")
-                    local solvedSeq={}
-                    local doneInst=false
-                    for step=1,#instIds do
-                        if doneInst or not (activeFn() and alive()) then break end
-                        for _,cand in ipairs(instIds) do
-                            if not table.find(solvedSeq,cand) then
-                                -- Replay confirmed prefix first, then test candidate
-                                local prefixOk=true
-                                for _,prev in ipairs(solvedSeq) do
-                                    local okP,rP=pcall(function() return instRF:InvokeServer(prev) end)
-                                    if not okP or rP=="incorrect" then prefixOk=false break end
-                                    if rP=="complete" then doneInst=true break end
-                                    task.wait(0.08)
-                                end
-                                if doneInst then break end
-                                if prefixOk then
-                                    local okC,rC=pcall(function() return instRF:InvokeServer(cand) end)
-                                    task.wait(0.08)
-                                    if okC and rC=="complete" then
-                                        table.insert(solvedSeq,cand)
-                                        doneInst=true
-                                        break
-                                    elseif okC and rC=="correct" then
-                                        table.insert(solvedSeq,cand)
-                                        break
-                                    end
-                                end
+            alSetAction("Wrath of Olympus","Apollo","Reading native instrument feedback and mirror rotations")
+            if not safeTpPos(ml.AREA_COORDS["Apollo's Song of Light"]) then return false,"No verified dry entry floor for Apollo" end
+            local remote=net:FindFirstChild("RF/Apollo/Instrument")
+            local instruments={}
+            for _,v in ipairs(AL.liveTagged("ApolloInstrument")) do
+                local id=v:GetAttribute("InstrumentId")
+                local pr=v:FindFirstChildWhichIsA("ProximityPrompt",true)
+                if id~=nil and pr then instruments[#instruments+1]={id=id,model=v,prompt=pr} end
+            end
+            local prefix={}
+            local replay=false
+            if remote and readPdr("WrathOfOlympus.Apollo.InstrumentPuzzleCompleted")~=true then
+                for _=1,#instruments do
+                    local advanced=false
+                    for _,candidate in ipairs(instruments) do
+                        if not (activeFn() and alive()) then return false,"Stopped" end
+                        local known=false for _,v in ipairs(prefix) do if v.id==candidate.id then known=true break end end
+                        if known then continue end
+                        if replay then
+                            for _,v in ipairs(prefix) do
+                                local part=v.model.PrimaryPart or v.model:FindFirstChildWhichIsA("BasePart",true)
+                                local moved,why=part and approachShop(v.model,part,v.prompt)
+                                if not moved then return false,why or "Instrument is outside safe interaction range" end
+                                local response=remote:InvokeServer(v.id)
+                                task.wait(.45)
+                                if response~="correct" and response~="complete" then return false,"The server did not confirm the instrument prefix" end
                             end
                         end
+                        local part=candidate.model.PrimaryPart or candidate.model:FindFirstChildWhichIsA("BasePart",true)
+                        local moved,why=part and approachShop(candidate.model,part,candidate.prompt)
+                        if not moved then return false,why or "Instrument is outside safe interaction range" end
+                        local response=remote:InvokeServer(candidate.id)
+                        task.wait(.45)
+                        if response=="complete" then advanced=true break end
+                        if response=="correct" then prefix[#prefix+1]=candidate replay=false advanced=true break end
+                        if response=="incorrect" then replay=true else return false,"Instrument service is not ready" end
                     end
+                    if readPdr("WrathOfOlympus.Apollo.InstrumentPuzzleCompleted")==true then break end
+                    if not advanced then return false,"No next instrument was confirmed; the sequence will retry from native state" end
                 end
             end
-            -- Align all Apollo Mirrors via RF/Apollo/Mirror(MirrorId, true)
-            local mirRF=net:FindFirstChild("RF/Apollo/Mirror")
-            if mirRF then
-                local aligned=0
-                for _,m in ipairs(CollectionService:GetTagged("ApolloMirror")) do
-                    if not (activeFn() and alive()) then break end
-                    local mid=m:GetAttribute("MirrorId")
-                    if mid~=nil then
-                        local pos=m:IsA("Model") and m:GetPivot().Position or (m:IsA("BasePart") and m.Position)
-                        if pos and not safeTpPos(pos) then continue end
-                        local okM,resM=pcall(function() return mirRF:InvokeServer(mid,true) end)
-                        if okM then aligned+=1 end
-                        task.wait(0.15)
-                        if resM=="all_aligned" then break end
-                    end
+            if readPdr("WrathOfOlympus.Apollo.InstrumentPuzzleCompleted")~=true then return false,"Apollo's instrument trial remains incomplete" end
+            for _,mirror in ipairs(AL.liveTagged("ApolloMirror")) do
+                local target=tonumber(mirror:GetAttribute("CorrectRotation"))
+                local pr=mirror:FindFirstChildWhichIsA("ProximityPrompt",true)
+                if not target or not pr then continue end
+                for _=1,8 do
+                    if not (activeFn() and alive()) then return false,"Stopped" end
+                    local _,yaw=mirror:GetPivot():ToEulerAnglesYXZ()
+                    if math.round(math.deg(yaw))%360==target%360 or not pr.Enabled then break end
+                    local rotated,why=AL.nativePrompt(pr,nil,activeFn)
+                    if not rotated then return false,why end
+                    task.wait(.5)
                 end
-                if aligned>0 then alSetAction("Wrath of Olympus","Layer 2 · Apollo","Aligned "..aligned.." Apollo mirrors ✓") end
             end
+            interactTaggedPrompts("ApolloSolarTablet",8,activeFn)
             local done=readPdr("WrathOfOlympus.DivineSealsBroken.Apollo")==true
-            return done,done and "Apollo seal confirmed" or "Apollo puzzle or seal prerequisites remain"
+            return done,done and "Apollo seal confirmed" or "Waiting for Apollo's native seal prerequisites"
         end
 
         local function runPoseidon()
@@ -19591,8 +19908,7 @@ local okAL,errAL=pcall(function()
                         end
                     end
                     if not nearest then break end
-                    c:PivotTo(CFrame.new(nearest))
-                    root.AssemblyLinearVelocity=Vector3.zero
+                    if not safeTpPos(nearest) then break end
                     touched+=1
                     task.wait(0.28)
                 end
@@ -19808,6 +20124,15 @@ local okAL,errAL=pcall(function()
 
     local function ensureLayerForLocation(locName,activeFn,state)
         local low=string.lower(tostring(locName or ""))
+        local previous={
+            {"apollo","Bellona"},{"poseidon's storm","Apollo"},{"zeus's thunder","Poseidon"},{"hades","Zeus"},{"olympian","Hades"},
+        }
+        for _,entry in ipairs(previous) do
+            if low:find(entry[1],1,true) and readPdr("WrathOfOlympus.DivineSealsBroken."..entry[2])==true then return true,"The native entry seal is already open" end
+        end
+        if low:find("bellona",1,true) then return true,"Bellona entry does not require a later god's seal" end
+        local deepQuest=low:find("outer deep",1,true) and "Deep2_Descent" or low:find("lower deep",1,true) and "Deep4_MasterRelay" or low:find("gloomy crevice",1,true) and "Deep5_Crevice"
+        if deepQuest and questShared:GetState(player,deepQuest)==4 then return true,"Deep entry quest reward is confirmed" end
         local cdKey="loc:"..low
         if (AL.layerCooldown[cdKey] or 0)>os.clock() then return false,"Layer prerequisite retry is cooling down" end
         AL.layerCooldown[cdKey]=os.clock()+90
@@ -19866,18 +20191,20 @@ local okAL,errAL=pcall(function()
     end
 
     alCtrl:CreateDropdown({Name="Layer Progression Chain",Options=LAYER_CHAINS,Default=AL.selectedChain,Flag="AutoLayerChain",Callback=function(v)
-        AL.selectedChain=tostring(v or "All Layers (Full Auto)")
+        AL.selectedChain=table.find(LAYER_CHAINS,v) and v or "All Layers (Full Auto)"
     end})
     alCtrl:CreateToggle({Name="Auto Layer Progression (Full Auto)",Default=false,Flag="AutoLayerQuest",Callback=function(on,active)
         AL.serial+=1
         local mySer=AL.serial
         if not on then
+            mobileSupport.cancelInactivePurchase()
             local ml=getML()
             if ml and ml.stopFishingAndSell then ml.stopFishingAndSell(true) end
             alSetAction(AL.selectedChain,"Stopped","Auto Layer turned OFF.")
             return
         end
-        for _,fn in ipairs({"AutoEvent","AutoSpear","AutoHarpoon","AutoFishing","AutoMasterlineRod","AutoMarianaTrials","FastLevelFarm","TopCoinFarm"}) do
+        mobileSupport.actionOwners[coroutine.running()]=function() return active() and AL.serial==mySer end
+        for _,fn in ipairs({"AutoEvent","AutoSpear","AutoHarpoon","AutoFishing","AutoMasterlineRod","AutoMarianaTrials","AutoMerlinQuest","AutoGlidingFullQuest","FastLevelFarm","TopCoinFarm"}) do
             local fl=SN.Flags[fn]
             if fl and fl:Get() then pcall(function() fl:Set(false) end) end
         end
@@ -19919,7 +20246,7 @@ local okAL,errAL=pcall(function()
             alSetAction(AL.selectedChain,dest,moved and ("Teleported safely to "..dest) or "No verified dry floor; teleport cancelled")
         end
     end})
-    alStat:CreateParagraph({Title="Auto Layer Guide",Content="• Automatically detects live layer progress from PlayerDataReplicator.\n• Solves Wrath of Olympus (Bellona swords/fragments/guards, Apollo instruments/mirrors, Poseidon, Zeus, Hades wisps), Mariana's Veil (Submarine + Podium), Cultist Lair (Foggy Night + Notes/Lanterns), The Deep, Tidefall (Lost Diver + Abyssal Tonic + Obelisks), and Northern Expedition.\n• Integrated seamlessly with Auto Masterline Rod whenever a locked layer blocks Bestiary or Rod Journal progress."})
+    alStat:CreateParagraph({Title="Auto Layer Guide",Content="Runs layer objectives in order and checks native quest progress before advancing. Missing items, event conditions and unavailable geometry are shown in the live status. Mariana's Veil Trials has its own switch in Missions."})
 
     getgenv().SNHubAutoLayer={
         scan=scanAllLayers,
@@ -19944,6 +20271,7 @@ end)();
 local tab=mobileSupport.tabs.Quest
 if not tab then return end
 local card=tab:CreateSection("Auto Mariana's Veil Trials",1)
+card:SetOrder(-70)
 local status=card:CreateLabel("Mariana Trials: Ready")
 local detail=card:CreateParagraph({Title="Live Mariana Stage",Content="Entry quest -> Heat / Ice / Deep upgrades -> fish offerings -> chess -> Scylla"})
 local MT={busy=false,connections={},serial=0}
@@ -20342,7 +20670,7 @@ card:CreateToggle({Name="Auto Mariana's Veil Trials (All Stages)",Default=false,
         report("Stopped","Mariana trials stopped")
         return
     end
-    for _,name in ipairs({"AutoMasterlineRod","AutoLayerQuest","FastLevelFarm","TopCoinFarm","AutoEvent"}) do local f=SN.Flags[name] if f and f:Get() then f:Set(false) end end
+    for _,name in ipairs({"AutoMasterlineRod","AutoLayerQuest","AutoMerlinQuest","FastLevelFarm","TopCoinFarm","AutoEvent"}) do local f=SN.Flags[name] if f and f:Get() then f:Set(false) end end
     while running(active) and MT.serial==serial do
         local done=MT.runPass(active)
         if done then SN.Flags.AutoMarianaTrials:Set(false) break end
@@ -20366,10 +20694,11 @@ local okM,errM=pcall(function()
     local qTab=mobileSupport.tabs.Quest
     if not qTab then return end
     local mCard=qTab:CreateSection("Auto Merlin Quest",1)
+    mCard:SetOrder(-50)
     local mStatus=mCard:CreateLabel("Merlin Quest: Ready")
-    local mInfo=mCard:CreateParagraph({Title="Merlin Progress",Content="Press Scan or toggle ON to track Shards, SubZero Research & Rod of the Singularity."})
+    local mInfo=mCard:CreateParagraph({Title="Merlin Progress",Content="Collects and returns the four native Rift Shards. Chasm, SubZero and Singularity have their own prerequisites; progress is read from the game."})
     local MERLIN_POS=Vector3.new(-949.85,222.27,-990.86)
-    local SHARD_NAMES={"Shard of Tides","Shard of Time","Shard of Embers","Shard of Nebulas","Shard of Roots"}
+    local SHARD_NAMES={"Shard of Tides","Shard of Embers","Shard of Nebulas","Shard of Roots"}
     local mSerial=0
 
     local function getML() return getgenv().SNHubMasterlineML end
@@ -20393,7 +20722,11 @@ local okM,errM=pcall(function()
         local givenTbl=readPdr("SunstoneExpansion.ShardsGiven")
         local given=0
         if type(givenTbl)=="table" then
-            for _,v in pairs(givenTbl) do if v==true or (type(v)=="number" and v>0) then given+=1 end end
+            local unique={}
+            for k,v in pairs(givenTbl) do
+                local name=type(v)=="string" and v or type(k)=="string" and k
+                if name and table.find(SHARD_NAMES,name) and not unique[name] and v~=false then unique[name]=true given+=1 end
+            end
         elseif type(givenTbl)=="number" then
             given=givenTbl
         end
@@ -20407,7 +20740,7 @@ local okM,errM=pcall(function()
         local ownsStaff=(ml and ml.ownsRod and ml.ownsRod("Merlin's Staff")) or ownedRod("Merlin's Staff")
         local ownsSing=(ml and ml.ownsRod and ml.ownsRod("Rod of the Singularity")) or ownedRod("Rod of the Singularity")
         mInfo:SetContent(string.format(
-            "Shards Given: %d/5 | In Bag: %d (%s)\nQuest Progress: %s | SubZero State: %s\nDyson Sphere: %s | Merlin's Staff: %s | Singularity: %s",
+            "Rift Shards Given: %d/4 | In Bag: %d (%s)\nQuest Progress: %s | SubZero State: %s\nDyson Sphere: %s | Merlin's Staff: %s | Singularity: %s",
             given,#invShards,#invShards>0 and table.concat(invShards,", ") or "none",
             tostring(prog or 0),tostring(subState),
             hasDyson and "Yes" or "No",ownsStaff and "Owned" or "Locked",ownsSing and "Owned" or "Locked"
@@ -20423,11 +20756,84 @@ local okM,errM=pcall(function()
         end
         return nil
     end
+    local function collectRiftShard(activeFn)
+        local c=player.Character
+        local root=c and c:FindFirstChild("HumanoidRootPart")
+        local zone=c and c:FindFirstChild("zone")
+        if not root or not zone or tostring(zone.Value)~="Sunstone Rift" then return false,"Not inside a native Sunstone rift" end
+        local target,distance
+        for _,part in ipairs(CollectionService:GetTagged("SunstoneShard")) do
+            if part:IsA("BasePart") and part:IsDescendantOf(workspace) and table.find(SHARD_NAMES,part:GetAttribute("Item")) then
+                local d=(part.Position-root.Position).Magnitude
+                if d<1500 and (not distance or d<distance) then target,distance=part,d end
+            end
+        end
+        if not target then return false,"The active rift objective has not streamed" end
+        safeRequestStream(target.Position,.8)
+        local floor=mobileSupport.navigation.findDryFloor(target.Position,{radius=6,drop=14,exclude={target}})
+        if not floor then return false,"No clear platform beside the rift shard" end
+        local name=target:GetAttribute("Item")
+        local before=countItem(name)
+        local ok,why=mobileSupport.navigation.moveRoot(floor+Vector3.new(0,mobileSupport.navigation.rootHeight(),0))
+        if not ok then return false,why end
+        if not (activeFn() and alive()) then return false,"Stopped" end
+        mStatus:SetText("Merlin Quest: Collecting "..name)
+        local h=c:FindFirstChildOfClass("Humanoid")
+        h:MoveTo(target.Position)
+        local deadline=os.clock()+3
+        repeat task.wait(.1) until countItem(name)>before or not activeFn() or os.clock()>deadline
+        h:Move(Vector3.zero)
+        return countItem(name)>before,countItem(name)>before and ("Server awarded "..name) or "The native rift reward has not confirmed"
+    end
+    local function runRift(activeFn,npc)
+        local ml=getML()
+        local used=tonumber(readPdr("SunstoneExpansion.LastPersonalRiftUsed")) or 0
+        local waitFor=used>0 and (used+300-workspace:GetServerTimeNow()) or 0
+        if waitFor>0 then return false,"Native rift cooldown: "..tostring(math.ceil(waitFor)).." seconds" end
+        local event=net:FindFirstChild("RE/PersonalRifts/Spawn")
+        if not event then return false,"Native personal rift service is unavailable" end
+        local color
+        local con=event.OnClientEvent:Connect(function(value) color=value end)
+        local talked,why=ml.interactNpc(npc,"rift",activeFn)
+        con:Disconnect()
+        if not talked then return false,why end
+        if not activeFn() then return false,"Stopped" end
+        if not color then return false,"Merlin did not spawn a rift; waiting for the native cooldown" end
+        local portal=workspace:FindFirstChild(tostring(color))
+        if not portal or not portal:IsA("BasePart") then return false,"The native rift portal has not appeared" end
+        mStatus:SetText("Merlin Quest: Entering the "..tostring(color).." rift")
+        local n=mobileSupport.navigation
+        local floor=n.findDryFloor(portal.Position,{radius=4,drop=18})
+        if not floor then return false,"No clear floor beside the native rift portal" end
+        local h=player.Character and player.Character:FindFirstChildOfClass("Humanoid")
+        local root=player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+        if not (h and root) then return false,"Character unavailable" end
+        local from=root.Position
+        h:MoveTo(Vector3.new(portal.Position.X,root.Position.Y,portal.Position.Z))
+        local deadline=os.clock()+4
+        repeat task.wait(.1) until not portal.Parent or not activeFn() or os.clock()>deadline
+        h:Move(Vector3.zero)
+        if portal.Parent then return false,"Native portal entry has not confirmed yet" end
+        deadline=os.clock()+6
+        repeat task.wait(.1) until (root.Position-from).Magnitude>250 or not activeFn() or os.clock()>deadline
+        if not activeFn() then return false,"Stopped" end
+        if (root.Position-from).Magnitude<=250 then return false,"Waiting for the native rift teleport" end
+        return collectRiftShard(activeFn)
+    end
+
     local function runMerlinPass(activeFn)
         local ml=getML()
         local st=scanMerlin()
-        if st.ownsStaff and st.ownsSing and st.given>=5 then
-            mStatus:SetText("Merlin Quest: All Merlin quests & rods completed!")
+        if not (activeFn() and alive()) then return false,"Stopped" end
+        if ml and ml.stopFishingAndSell then ml.stopFishingAndSell(true) end
+        local zone=player.Character and player.Character:FindFirstChild("zone")
+        if zone and tostring(zone.Value)=="Sunstone Rift" then
+            local got,why=collectRiftShard(activeFn)
+            if not got then return false,why end
+            st=scanMerlin()
+        end
+        if st.given>=4 then
+            mStatus:SetText("Merlin Quest: Four native rift shards delivered")
             return true,"Merlin quests completed"
         end
         -- 1. Collect any spawned SunstoneShard world objects
@@ -20462,45 +20868,17 @@ local okM,errM=pcall(function()
                 task.wait(0.4)
             end
         end
-        -- 4. Turn in Dyson Sphere for Rod of the Singularity
-        if npc and st.hasDyson and not st.ownsSing and ml and type(ml.interactNpc)=="function" then
-            mStatus:SetText("Merlin Quest: Showing Dyson Sphere to Merlin...")
-            if type(ml.equipToolByName)=="function" then ml.equipToolByName("Dyson Sphere") end
-            pcall(ml.interactNpc,npc,"dyson",activeFn)
-            task.wait(0.5)
-        end
-        -- 5. Progress SubZeroResearch_Merlin & general Merlin dialog
-        if npc and ml and type(ml.interactNpc)=="function" then
-            mStatus:SetText("Merlin Quest: Talking with Merlin...")
-            pcall(ml.interactNpc,npc,"",activeFn)
-            task.wait(0.4)
-        end
-        -- 6. If still missing shards, fish Sunstone Island for shard drops
         st=scanMerlin()
-        if st.given<5 and #st.invShards==0 and activeFn() and alive() and ml and type(ml.directTeleportToWaterZone)=="function" then
-            mStatus:SetText("Merlin Quest: Fishing Sunstone Island for Merlin Shards...")
-            local okTp=ml.directTeleportToWaterZone("Sunstone Island")
-            if okTp then
-                selectedZone="Current Spot" zoneDropdown:Set("Current Spot",true)
-                if SN.Flags.AutoFullReelBar and not SN.Flags.AutoFullReelBar:Get() then SN.Flags.AutoFullReelBar:Set(true) end
-                if SN.Flags.InstantShake and not SN.Flags.InstantShake:Get() then task.spawn(function() SN.Flags.InstantShake:Set(true) end) end
-                if SN.Flags.ReelBooster and not SN.Flags.ReelBooster:Get() then SN.Flags.ReelBooster:Set(true) end
-                if not autoFishingToggle:Get() then task.spawn(function() autoFishingToggle:Set(true) end) end
-                local dlF=os.clock()+35
-                while activeFn() and alive() and os.clock()<dlF do
-                    if type(ml.keepDirectPositionTick)=="function" then pcall(ml.keepDirectPositionTick) end
-                    local cur=scanMerlin()
-                    if #cur.invShards>0 or cur.given>st.given then break end
-                    task.wait(1.5)
-                end
-                if autoFishingToggle:Get() then autoFishingToggle:Set(false) end
-            end
-        end
+        if st.given>=4 then return true,"All four rift shard deliveries are confirmed" end
+        if not npc then return false,"Merlin has not streamed at Sunstone Island" end
+        if not (activeFn() and alive()) then return false,"Stopped" end
+        mStatus:SetText("Merlin Quest: Requesting the next native rift")
+        local ready,why=runRift(activeFn,npc)
         scanMerlin()
-        return true,"Merlin pass complete"
+        return false,why or (ready and "Rift shard acquired; returning to Merlin next" or "Waiting for the next native objective")
     end
 
-    mCard:CreateToggle({Name="Auto Merlin Quest (Shards + Singularity)",Default=false,Flag="AutoMerlinQuest",Callback=function(on,active)
+    mCard:CreateToggle({Name="Auto Merlin Quest (Rift Shards)",Default=false,Flag="AutoMerlinQuest",Callback=function(on,active)
         mSerial+=1
         local myS=mSerial
         if not on then
@@ -20508,9 +20886,16 @@ local okM,errM=pcall(function()
             mStatus:SetText("Merlin Quest: OFF")
             return
         end
+        for _,name in ipairs({"AutoLayerQuest","AutoMarianaTrials","AutoMasterlineRod","FastLevelFarm","TopCoinFarm","AutoEvent","AutoSpear","AutoHarpoon"}) do
+            local flag=SN.Flags[name]
+            if flag and flag:Get() then flag:Set(false) end
+        end
         while active() and alive() and mSerial==myS do
-            local ok,msg=pcall(runMerlinPass,active)
-            if not ok then mStatus:SetText("Merlin Quest error: "..tostring(msg)) end
+            local ok,completed,msg=pcall(runMerlinPass,active)
+            if not (active() and alive() and mSerial==myS) then return end
+            if not ok then mStatus:SetText("Merlin Quest error: "..tostring(completed))
+            elseif completed then SN.Flags.AutoMerlinQuest:Set(false) mStatus:SetText("Merlin Quest: All four shard deliveries confirmed") return
+            else mStatus:SetText("Merlin Quest: "..tostring(msg)) end
             for _=1,4 do
                 if not (active() and alive() and mSerial==myS) then return end
                 task.wait(1)
@@ -22612,6 +22997,7 @@ local function equipSurvivalGear(forceMode)
         suitPriority,
     }
     if TOXIC_ZONES[curZone] or forceMode=="Toxic" then table.insert(groups,{"Gas Mask"}) end
+    if forceMode=="Decay" or curZone=="Oscar's Locker" then table.insert(groups,{"Amulet"}) end
     local equipped={}
     for _,group in ipairs(groups) do
         for _,name in ipairs(group) do
@@ -28438,6 +28824,7 @@ refreshStats()
 catchStat:Set(caughtCount())
 sessionCatchStart=caughtCount()
 getgenv().SNHubFlags=SN.Flags
+getgenv().SNHubBuild="2026.12.29-R2"
 getgenv().SNHubWindow=Window
 getgenv().SNHubStop=function(keepMenu)
     getgenv().SNHubTerminusActive=false
