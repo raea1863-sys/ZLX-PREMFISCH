@@ -294,17 +294,9 @@ local SN = (function()
 		return img, fb
 	end
 
-	-- Fast mobile + PC button click binder (0.06s debounce so Activated + MouseButton1Click never double-fire)
+	-- Instant mobile + PC click binder (MouseButton1Click fires immediately at 0ms on BOTH PC click & Mobile touch tap, without Activated's +240ms duplicate fire!)
 	local function bindFastClick(btn, fn)
-		local lastAt = 0
-		local function fire()
-			local now = os.clock()
-			if now - lastAt < 0.06 then return end
-			lastAt = now
-			fn()
-		end
-		btn.Activated:Connect(fire)
-		btn.MouseButton1Click:Connect(fire)
+		btn.MouseButton1Click:Connect(fn)
 	end
 
 	-- Crisp Liyhub vector chevron (pointUp = true for ^, false for v)
@@ -661,13 +653,28 @@ local SN = (function()
 			return false
 		end
 
+		local pointerOverHubUiCached = false
+		local function refreshPointerOverCache()
+			if isDestroyed then
+				pointerOverHubUiCached = false
+				return
+			end
+			pointerOverHubUiCached = isPointerOverHubUI()
+		end
+		gConn(UserInputService.InputChanged:Connect(function(inp)
+			if inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType == Enum.UserInputType.MouseWheel then
+				refreshPointerOverCache()
+			end
+		end))
+
 		local CAS_WHEEL_ACTION = "ZrxHubBlockCamZoom_" .. tostring(math.random(100000, 999999))
 		pcall(function()
 			ContextActionService:BindActionAtPriority(
 				CAS_WHEEL_ACTION,
 				function(_, _, inp)
 					if isDestroyed then return Enum.ContextActionResult.Pass end
-					if isPointerOverHubUI() then
+					refreshPointerOverCache()
+					if pointerOverHubUiCached then
 						lastWheelOverUiAt = os.clock()
 						return Enum.ContextActionResult.Sink
 					end
@@ -692,11 +699,17 @@ local SN = (function()
 			if type(getgenv().SNHubCamZoomOrig) ~= "function" then
 				getgenv().SNHubCamZoomOrig = camInputMod.getZoomDelta
 			end
-			getgenv().SNHubCamZoomToken = myZoomHookToken
+			local zoomState = getgenv().SNHubCamZoomState
+			if type(zoomState) ~= "table" then
+				zoomState = {}
+				getgenv().SNHubCamZoomState = zoomState
+			end
+			zoomState.activeToken = myZoomHookToken
 			local origGetZoom = getgenv().SNHubCamZoomOrig
+			-- NEVER access any Roblox Instance inside getZoomDelta (called from level-2 RenderStep camera thread!)
 			camInputMod.getZoomDelta = function(...)
-				if (not isDestroyed) and getgenv().SNHubCamZoomToken == myZoomHookToken then
-					if isPointerOverHubUI() or (os.clock() - lastWheelOverUiAt < 0.16) then
+				if (not isDestroyed) and zoomState.activeToken == myZoomHookToken then
+					if pointerOverHubUiCached or (os.clock() - lastWheelOverUiAt < 0.22) then
 						return 0
 					end
 				end
@@ -1538,6 +1551,7 @@ local SN = (function()
 		local function setWinOpen(open)
 			if isDestroyed then return end
 			isWinOpen = open
+			if not open then pointerOverHubUiCached = false else task.defer(refreshPointerOverCache) end
 			winAnimTok = winAnimTok + 1
 			local myTok = winAnimTok
 			local targetSc = deviceScale
