@@ -16178,27 +16178,34 @@ function ML.isLiveHuntSpawnedForFish(fishName)
     if type(fishName)~="string" or fishName=="" then return false,nil end
     local fl=string.lower(fishName)
     local fishing=mobileSupport.getFishingZones()
-    local candidates={}
+    local candidates,taggedSet={},{}
     for _,z in ipairs(fishing and fishing:GetChildren() or {}) do
         if z:IsA("BasePart") then table.insert(candidates,z) end
     end
     for _,tag in ipairs({"DynamicAbundance","EventAbundance","TheHuntInstance"}) do
         for _,inst in ipairs(CollectionService:GetTagged(tag)) do
-            if inst:IsA("BasePart") and inst:IsDescendantOf(workspace) then table.insert(candidates,inst) end
+            if inst:IsA("BasePart") and inst:IsDescendantOf(workspace) then
+                taggedSet[inst]=true
+                table.insert(candidates,inst)
+            end
         end
     end
     for _,z in ipairs(candidates) do
         local zn=string.lower(z.Name)
-        if fl=="isonade" and zn:find("whirlpool",1,true) then return true,z end
-        if zn:find(fl,1,true) or fl:find(zn,1,true) then return true,z end
-        if (fl:find("megalodon",1,true) and zn:find("megalodon",1,true))
-            or (fl:find("kraken",1,true) and zn:find("kraken",1,true))
-            or (fl:find("orca",1,true) and zn:find("orca",1,true))
-            or (fl:find("whale",1,true) and zn:find("whale",1,true))
-            or (fl:find("mossjaw",1,true) and zn:find("mossjaw",1,true))
-            or (fl:find("scylla",1,true) and zn:find("scylla",1,true))
-            or (fl:find("shark",1,true) and zn:find("shark",1,true)) then
-            return true,z
+        local isStatic=(type(ML.STATIC_NON_HUNT_POOLS)=="table" and ML.STATIC_NON_HUNT_POOLS[zn]==true) and (not taggedSet[z])
+        local accOk=(type(ML.isZoneAccessUnlocked)~="function") or ML.isZoneAccessUnlocked(z.Name)
+        if (not isStatic) and accOk then
+            if fl=="isonade" and zn:find("whirlpool",1,true) then return true,z end
+            if zn:find(fl,1,true) or fl:find(zn,1,true) then return true,z end
+            if (fl:find("megalodon",1,true) and zn:find("megalodon",1,true))
+                or (fl:find("kraken",1,true) and zn:find("kraken",1,true) and (taggedSet[z] or zn:find("hunt",1,true) or zn:find("ancient kraken",1,true)))
+                or (fl:find("orca",1,true) and zn:find("orca",1,true))
+                or (fl:find("whale",1,true) and zn:find("whale",1,true))
+                or (fl:find("mossjaw",1,true) and zn:find("mossjaw",1,true))
+                or (fl:find("scylla",1,true) and zn:find("scylla",1,true))
+                or (fl:find("shark",1,true) and zn:find("shark",1,true)) then
+                return true,z
+            end
         end
     end
     return false,nil
@@ -17638,6 +17645,18 @@ local function mlStartBoatFishingAt(fishNames,locationNames,allowSell,state,owne
     mlSetAutoSell(shouldSell,state)
     local activeFn=ownerActive or function() return alive() and SN.Flags.AutoMasterlineRod and SN.Flags.AutoMasterlineRod:Get()==true end
     local primaryLoc=locationNames and locationNames[1] or nil
+    if type(ML.installLockDenialWatcher)=="function" then pcall(ML.installLockDenialWatcher) end
+    ML.abortCurrentFishingReason=nil
+    ML.activeFishingZoneName=primaryLoc
+    -- Pre-check server door/zone unlock BEFORE teleporting or casting (never spam casts in locked Kraken Pool / Atlantis / Depths / etc.!)
+    if primaryLoc and type(ML.isZoneAccessUnlocked)=="function" then
+        local okAcc,whyAcc=ML.isZoneAccessUnlocked(primaryLoc)
+        if not okAcc then
+            ML.huntCooldown=ML.huntCooldown or {}
+            ML.huntCooldown[primaryLoc]=os.clock()+300
+            return false,tostring(whyAcc or ("Zone locked: "..tostring(primaryLoc)))
+        end
+    end
     -- Strict ordered area preparation (Lost Jungle 50% -> Gas Mask -> Olivia Toxic-Proof Raft -> Pollinated for Nectar Den!)
     if primaryLoc and type(ML.ensureAreaPrepared)=="function" then
         local prepOk,prepWhy=ML.ensureAreaPrepared(primaryLoc,activeFn,state)
@@ -19584,7 +19603,7 @@ function ML.ensureIslandUnlocked(locName,activeFn,state)
         return true,"Ancient Archives ready"
     end
     -- 6. Atlantis & 4 Trials (5 Grand Reef Levers -> Heart of Zeus -> Zeus/Poseidon/Kraken/Sunken)
-    if low:find("atlantis",1,true) or low:find("zeus trial",1,true) or low:find("sunken depths",1,true) or low:find("ethereal abyss",1,true) or low:find("poseidon temple",1,true) or low:find("kraken lair",1,true) then
+    if low:find("atlantis",1,true) or low:find("zeus trial",1,true) or low:find("zeus pool",1,true) or low:find("sunken depths",1,true) or low:find("ethereal abyss",1,true) or low:find("poseidon temple",1,true) or low:find("poseidon pool",1,true) or low:find("kraken lair",1,true) or low:find("kraken pool",1,true) then
         ML.ensureGearOwnedAndEquipped({{name="Advanced Diving Gear",fallback="Basic Diving Gear",mode="Oxygen"},{name="Flippers",mode="Oxygen",optional=true}},activeFn,state)
         -- Check Zeus Code Door auto-solve via Zeus_Puzzle_Code1..Code2!
         local zDoorRF=net:FindFirstChild("RF/ZeusPuzzle/GetDoorState")
@@ -19615,6 +19634,9 @@ function ML.ensureIslandUnlocked(locName,activeFn,state)
                     end
                 end
             end
+        end
+        if low:find("kraken",1,true) and type(ML.checkDoorOpen)=="function" and not ML.checkDoorOpen("KrakenPuzzleDoor2") then
+            return false,"Kraken Pool is locked (complete Atlantis Kraken Clock Puzzle / KrakenPuzzleDoor2 first)"
         end
         return true,"Atlantis ready"
     end
@@ -20070,6 +20092,221 @@ function ML.collectSolarFragment(activeFn,state)
     return false,"Solar Fragment prompt not found on Ancient Isle peak/waterfall yet"
 end
 
+ML.doorStateCache=ML.doorStateCache or {}
+ML.lockedZoneSkip=ML.lockedZoneSkip or {}
+ML.abortCurrentFishingReason=nil
+ML.activeFishingZoneName=nil
+
+local function normZoneLockKey(name)
+    return string.lower(tostring(name or "")):gsub("[^%w]","")
+end
+
+function ML.checkDoorOpen(doorName,force)
+    if type(doorName)~="string" or doorName=="" then return true end
+    -- 1. Instant local Cache check (same check Fisch's KrakenEntranceBlockerComponent & FinalKrakenGateThing use!)
+    if ML.readLegacyPath("Cache.Door."..doorName)~=nil and ML.readLegacyPath("Cache.Door."..doorName)~=false then
+        ML.doorStateCache[doorName]={open=true,at=os.clock()}
+        return true
+    end
+    -- Also check Cache direct child named "Door.<doorName>" (contains a dot in Instance.Name!)
+    if mlLegacyData and type(mlLegacyData.fetch)=="function" then
+        local okC,found=pcall(function()
+            local root=mlLegacyData.fetch()
+            local cacheF=root and root:FindFirstChild("Cache")
+            return cacheF and cacheF:FindFirstChild("Door."..doorName)~=nil or false
+        end)
+        if okC and found==true then
+            ML.doorStateCache[doorName]={open=true,at=os.clock()}
+            return true
+        end
+    end
+    local cached=ML.doorStateCache[doorName]
+    if not force and cached and (os.clock()-cached.at)<10 then
+        return cached.open==true
+    end
+    local doorRF=net:FindFirstChild("RF/GetDoorState")
+    if doorRF then
+        local okD,val=pcall(function() return doorRF:InvokeServer(doorName) end)
+        if okD and type(val)=="boolean" then
+            ML.doorStateCache[doorName]={open=val,at=os.clock()}
+            return val
+        end
+    end
+    return false
+end
+
+function ML.isZoneAccessUnlocked(zoneName)
+    local low=string.lower(tostring(zoneName or ""))
+    if low=="" then return true end
+    local zKey=normZoneLockKey(low)
+    local skipUntil=ML.lockedZoneSkip[zKey] or 0
+    if os.clock()<skipUntil then
+        return false,"Server denied fishing in "..tostring(zoneName).." (cooldown)"
+    end
+    -- Kraken Pool / Kraken Hunt inside Atlantis requires Door.KrakenPuzzleDoor2!
+    if low:find("kraken",1,true) then
+        if not ML.checkDoorOpen("KrakenPuzzleDoor2") then
+            return false,"Kraken Pool is locked (KrakenPuzzleDoor2 not unlocked yet)"
+        end
+        return true
+    end
+    -- The Depths / Crystal Cove
+    if low:find("the depths",1,true) or low:find("crystal cove",1,true) then
+        if not ML.depthsGateOpen() then
+            return false,"The Depths gate is locked"
+        end
+        return true
+    end
+    -- Zeus Trial / Pool
+    if low:find("zeus",1,true) and not low:find("olympus",1,true) and not low:find("thunder of chaos",1,true) then
+        local zDoorRF=net:FindFirstChild("RF/ZeusPuzzle/GetDoorState")
+        if zDoorRF then
+            local okZ,isOpen=pcall(function() return zDoorRF:InvokeServer() end)
+            if okZ and isOpen==false then return false,"Zeus Trial door is locked" end
+        end
+    end
+    -- Atlantis gated sub-pools
+    if low:find("atlantis",1,true) or low:find("poseidon pool",1,true) or low:find("poseidon temple",1,true) or low:find("sunken depths",1,true) or low:find("ethereal abyss",1,true) then
+        local atlLevers=ML.readLegacyPath("AtlantisQuest.Lever 1")==true and ML.readLegacyPath("AtlantisQuest.Lever 2")==true and ML.readLegacyPath("AtlantisQuest.Lever 3")==true and ML.readLegacyPath("AtlantisQuest.Lever 4")==true and ML.readLegacyPath("AtlantisQuest.Lever 5")==true
+        local atlOpen=atlLevers or ML.readLegacyPath("GatesOpened.Atlantis")==true
+        if not atlOpen then return false,"Atlantis is locked (5 Grand Reef levers not complete)" end
+    end
+    -- Ancient Archives
+    if low:find("ancient archives",1,true) then
+        local archOpen=ML.readLegacyPath("GatesOpened.AncientArchives")==true or ML.readLegacyPath("Cache.AncientArchives")==true
+        if not archOpen then return false,"Ancient Archives gate is locked" end
+    end
+    -- Mariana's Veil / Calm Zone / Veil of the Forsaken / Scylla
+    if low:find("calm zone",1,true) or low:find("veil of the forsaken",1,true) or low:find("forsaken veil",1,true) or low:find("scylla",1,true) then
+        local mOpen=(questShared and questShared:GetState(player,"MarianasEntry")==4) or ML.readLegacyPath("MarianaQuest.submarine_quest_finished")==true
+        if not mOpen or ML.readPdrPath("MarianasAwakening.GateOpened")~=true then
+            return false,"Calm Zone / Veil of the Forsaken is locked"
+        end
+    elseif low:find("volcanic vents",1,true) or low:find("challenger",1,true) or low:find("abyssal zenith",1,true) or low:find("mariana",1,true) then
+        local mOpen=(questShared and questShared:GetState(player,"MarianasEntry")==4) or ML.readLegacyPath("MarianaQuest.submarine_quest_finished")==true
+        if not mOpen then return false,"Mariana's Veil entry is locked" end
+    end
+    -- Toxic Grove / Living Garden / Nectar Den
+    if low:find("living garden",1,true) or low:find("nectar den",1,true) then
+        if mlCountItem("Gas Mask")==0 or not ML.ownsToxicRaft() then
+            return false,"Living Garden / Nectar Den requires Gas Mask + Toxic-Proof Raft"
+        end
+    elseif low:find("toxic grove",1,true) then
+        if mlCountItem("Gas Mask")==0 then return false,"Toxic Grove requires Gas Mask" end
+    end
+    -- Cultist Lair / Luminescent / Crimson Cavern
+    if low:find("crimson cavern",1,true) then
+        if ML.readPdrPath("LuminescentCavern.KeystoneData.CrimsonCavernUnlocked")~=true then
+            return false,"Crimson Cavern is locked"
+        end
+    elseif low:find("cultist lair",1,true) or low:find("luminescent cavern",1,true) then
+        if ML.readPdrPath("TerrapinExpansion.HasUnlockedInitialHiddenArea")~=true then
+            return false,"Cultist Lair / Luminescent Cavern is locked"
+        end
+    end
+    -- Oscar's Locker
+    if low:find("oscar",1,true) then
+        local oscarOpen=mlCountItem("Amulet")>0 or (questShared and questShared:GetState(player,"DeadMansTale")==4) or (player.Character and player.Character:GetAttribute("BlockDeterioration")==true)
+        if not oscarOpen then return false,"Oscar's Locker requires Amulet / Dead Man's Tale" end
+    end
+    -- Tidefall
+    if low:find("tidefall",1,true) or low:find("collapsed ruins",1,true) or low:find("crowned ruins",1,true) or low:find("sunken reliquary",1,true) or low:find("coral bastion",1,true) then
+        local tideOpen=(ML.readPdrPath("Tidefall.Entry.UnlockedAbyssalTonic")==true) or (questShared and questShared:GetState(player,"LostDiver")==4)
+        if not tideOpen then return false,"Tidefall requires Deep Diver (LostDiver) quest" end
+    end
+    return true
+end
+
+function ML.handleServerLockMessage(rawText)
+    if type(rawText)~="string" or rawText=="" then return end
+    local low=string.lower(rawText)
+    local isLockDeny=(low:find("must unlock",1,true)
+        or low:find("before fishing here",1,true)
+        or low:find("need to unlock",1,true)
+        or low:find("cannot fish here",1,true)
+        or low:find("can't fish here",1,true)
+        or low:find("not unlocked",1,true)
+        or low:find("unlock the ",1,true))
+    if not isLockDeny then return end
+    local now=os.clock()
+    ML.lastServerLockDeny={text=rawText,zone=ML.activeFishingZoneName or "",at=now}
+    ML.abortCurrentFishingReason=rawText
+    ML.huntCooldown=ML.huntCooldown or {}
+    if ML.activeFishingZoneName and ML.activeFishingZoneName~="" then
+        ML.lockedZoneSkip[normZoneLockKey(ML.activeFishingZoneName)]=now+480
+        ML.huntCooldown[ML.activeFishingZoneName]=now+600
+    end
+    local extracted=low:match("unlock%s+the%s+(.-)%s+before") or low:match("unlock%s+(.-)%s+before")
+    if extracted and #extracted>=3 then
+        ML.lockedZoneSkip[normZoneLockKey(extracted)]=now+480
+        ML.huntCooldown[extracted]=now+600
+    end
+end
+
+function ML.installLockDenialWatcher()
+    if ML._lockWatcherInstalled then return end
+    ML._lockWatcherInstalled=true
+    local function extractMsg(...)
+        local parts={}
+        for i=1,select("#",...) do
+            local a=select(i,...)
+            if type(a)=="string" then
+                table.insert(parts,a)
+            elseif type(a)=="table" then
+                for _,k in ipairs({"Text","text","Message","message","Title","title","Body","body","Content","content"}) do
+                    if type(a[k])=="string" then table.insert(parts,a[k]) end
+                end
+            end
+        end
+        if #parts>0 then ML.handleServerLockMessage(table.concat(parts," ")) end
+    end
+    for _,evObj in ipairs({
+        events and events:FindFirstChild("notification"),
+        events and events:FindFirstChild("selfannounce"),
+        net and net:FindFirstChild("RE/Notification"),
+        net and net:FindFirstChild("RE/Reflection"),
+        net and net:FindFirstChild("RE/FancyNotification"),
+    }) do
+        if evObj and evObj:IsA("RemoteEvent") then
+            evObj.OnClientEvent:Connect(function(...)
+                if not alive() then return end
+                pcall(extractMsg,...)
+            end)
+        end
+    end
+    -- Also watch HUD announcement TextLabels directly (covers client-only Reflection / LocalThought banners!)
+    pcall(function()
+        local pg=player:FindFirstChild("PlayerGui")
+        local sz=pg and pg:FindFirstChild("hud") and pg.hud:FindFirstChild("safezone")
+        for _,holderName in ipairs({"announcements","bodyannouncements","topannouncements"}) do
+            local h=sz and sz:FindFirstChild(holderName)
+            if h then
+                h.DescendantAdded:Connect(function(d)
+                    if not alive() then return end
+                    if d:IsA("TextLabel") then
+                        pcall(ML.handleServerLockMessage,d.Text)
+                        d:GetPropertyChangedSignal("Text"):Connect(function()
+                            if alive() then pcall(ML.handleServerLockMessage,d.Text) end
+                        end)
+                    end
+                end)
+            end
+        end
+    end)
+end
+
+-- Permanent map zones that must NEVER be mistaken for temporary Live Hunt events!
+ML.STATIC_NON_HUNT_POOLS={
+    ["kraken pool"]=true,["poseidon pool"]=true,["zeus pool"]=true,["sunken depths"]=true,
+    ["ethereal abyss"]=true,["atlantis"]=true,["the depths"]=true,["calm zone"]=true,
+    ["veil of the forsaken"]=true,["volcanic vents"]=true,["challenger's deep"]=true,
+    ["abyssal zenith"]=true,["ancient archives"]=true,["brine pool"]=true,["toxic grove"]=true,
+    ["living garden"]=true,["nectar den"]=true,["crimson cavern"]=true,["luminescent cavern"]=true,
+    ["cultist lair"]=true,["oscar's locker"]=true,["desolate deep"]=true,["vertigo"]=true,
+    ["roslit volcano"]=true,["northern summit"]=true,["overgrowth caves"]=true,["frigid cavern"]=true,
+    ["cryogenic canal"]=true,["glacial grotto"]=true,["tidefall"]=true,["scoria reach"]=true,
+}
+
 function ML.findNeededLiveHunt(state)
     if not ML.liveHunts or not state then return nil end
     if os.clock()-ML.lastHuntCheckAt<6 then return nil end
@@ -20099,49 +20336,60 @@ function ML.findNeededLiveHunt(state)
         table.insert(huntList,{key=string.lower(fb),label=fb,low=string.lower(fb)})
     end
 
-ML.huntCooldown=ML.huntCooldown or {}
-    local huntCandidates,seenZ={},{}
-    local function addZ(p)
-        if p and p:IsA("BasePart") and p:IsDescendantOf(workspace) and not seenZ[p] then
-            seenZ[p]=true table.insert(huntCandidates,p)
+    ML.huntCooldown=ML.huntCooldown or {}
+    local huntCandidates,seenZ,taggedHunt={}, {}, {}
+    local function addZ(p,isTagged)
+        if p and p:IsA("BasePart") and p:IsDescendantOf(workspace) then
+            if isTagged then taggedHunt[p]=true end
+            if not seenZ[p] then
+                seenZ[p]=true table.insert(huntCandidates,p)
+            end
         end
     end
-    for _,z in ipairs(fishing:GetChildren()) do addZ(z) end
+    for _,z in ipairs(fishing:GetChildren()) do addZ(z,false) end
     for _,tag in ipairs({"DynamicAbundance","EventAbundance","TheHuntInstance"}) do
-        for _,inst in ipairs(CollectionService:GetTagged(tag)) do addZ(inst) end
+        for _,inst in ipairs(CollectionService:GetTagged(tag)) do addZ(inst,true) end
     end
 
     for _,z in ipairs(huntCandidates) do
+        local zn=string.lower(z.Name)
         local cdUntil=ML.huntCooldown[z.Name] or 0
-        if os.clock()>=cdUntil then
-            local zn=string.lower(z.Name)
+        -- CRITICAL: Never hijack static permanent pools (e.g. "Kraken Pool", "Calm Zone", "The Depths") as temporary Live Hunts,
+        -- and NEVER pick ANY zone/event whose area/door is locked!
+        local isStaticPool=(ML.STATIC_NON_HUNT_POOLS[zn]==true) and (not taggedHunt[z])
+        local accessOk=ML.isZoneAccessUnlocked(z.Name)
+        if (not isStaticPool) and accessOk and os.clock()>=cdUntil then
             local matchedReason=nil
             local matchedLabel=nil
             local matchedFish=nil
             for _,h in ipairs(huntList) do
                 if zn:find(h.key,1,true) or zn:find(h.low,1,true) then
-                    if h.low=="strange whirlpool" and neededFish["isonade"] then
+                    -- Kraken hunts only spawn as "The Kraken Hunt" / "Ancient Kraken" / tagged hunt, never generic "Kraken Pool"
+                    if h.low=="kraken" and not (taggedHunt[z] or zn:find("hunt",1,true) or zn:find("ancient kraken",1,true) or zn=="the kraken") then
+                        -- skip non-hunt kraken zone
+                    elseif h.low=="strange whirlpool" and neededFish["isonade"] then
                         matchedReason="Fish: Isonade (Strange Whirlpool)"
                         matchedLabel="Isonade"
                         matchedFish="Isonade"
                         break
-                    end
-                    -- Check if we need this hunt's boss fish or material!
-                    if neededHuntKeywords[h.low] then
+                    elseif neededHuntKeywords[h.low] then
                         matchedReason="Material: "..neededHuntKeywords[h.low]
                         matchedLabel=h.label
                         matchedFish=neededHuntKeywords[h.low]
                         break
-                    end
-                    for fLow,fName in pairs(neededFish) do
-                        if fLow:find(h.low,1,true) or h.low:find(fLow,1,true) then
-                            matchedReason="Fish: "..fName
-                            matchedLabel=h.label
-                            matchedFish=fName
-                            break
+                    else
+                        for fLow,fName in pairs(neededFish) do
+                            local isExactBoss=(fLow==h.low or fLow=="the "..h.low or fLow=="ancient "..h.low or fLow:find("phantom "..h.low,1,true))
+                            local isHuntFish=isExactBoss or (ML.isEventOrHuntOnlyFish(fName) and (fLow:find(h.low,1,true) or h.low:find(fLow,1,true)))
+                            if isHuntFish then
+                                matchedReason="Fish: "..fName
+                                matchedLabel=h.label
+                                matchedFish=fName
+                                break
+                            end
                         end
+                        if matchedReason then break end
                     end
-                    if matchedReason then break end
                 end
             end
             if matchedReason and matchedFish then
@@ -20159,6 +20407,12 @@ end
 
 function ML.farmLiveHunt(hunt,activeFn,state)
     if not (hunt and hunt.zone and hunt.zone.Parent) then return false,"Hunt gone" end
+    local okAcc,whyAcc=ML.isZoneAccessUnlocked(hunt.name)
+    if not okAcc then
+        ML.huntCooldown[hunt.name]=os.clock()+480
+        mlStatus:SetText("Masterline [Skip Locked Hunt]: "..tostring(whyAcc))
+        return false,whyAcc
+    end
     mlStopFishingAndSell()
     local targetFishName=hunt.fishName or hunt.label
     mlStatus:SetText("Masterline [LIVE EVENT]: "..hunt.label.." ("..hunt.reason..") -> Direct TP (Solid Bank / Moving Dry Deck)")
@@ -20166,11 +20420,20 @@ function ML.farmLiveHunt(hunt,activeFn,state)
     SN:Notify({Title="Masterline Live Event Track",Content="Following "..hunt.name.." ("..hunt.reason..") with 2-Mode Boatless Direct TP!",Duration=5})
     local okF,whyF=mlStartBoatFishingAt({targetFishName,hunt.label},{hunt.name},false,state,activeFn)
     if not okF then
-        ML.huntCooldown[hunt.name]=os.clock()+60
+        ML.huntCooldown[hunt.name]=os.clock()+180
         return false,whyF
     end
     local startedAt=os.clock()
     while activeFn() and alive() and hunt.zone and hunt.zone.Parent and os.clock()-startedAt<180 do
+        if ML.abortCurrentFishingReason then
+            local denyMsg=ML.abortCurrentFishingReason
+            ML.abortCurrentFishingReason=nil
+            ML.huntCooldown[hunt.name]=os.clock()+600
+            mlStopFishingAndSell()
+            mlStatus:SetText("Masterline [Locked Event Skipped]: "..tostring(denyMsg))
+            SN:Notify({Title="Masterline · Locked Zone Skipped",Content=hunt.name..": "..tostring(denyMsg),Duration=5})
+            return false,denyMsg
+        end
         ML.checkOxygenAndSafety(activeFn,hunt.name)
         ML.fishingWatchdogTick(activeFn,hunt.name)
         ML.keepDirectPositionTick()
@@ -20265,6 +20528,12 @@ local function mlCraftRod(craftEntry,activeFn,state)
                     local startedAt=os.clock()
                     local checkMutKey=(mat.mutation and mutMode=="RodOnly") and mat.mutation or nil
                     while activeFn() and alive() and mlCountItem(mat.name,checkMutKey)<needBase and os.clock()-startedAt<240 do
+                        if ML.abortCurrentFishingReason then
+                            local denyMsg=ML.abortCurrentFishingReason
+                            ML.abortCurrentFishingReason=nil
+                            mlStopFishingAndSell()
+                            return false,"Zone locked while crafting "..craftEntry.name..": "..tostring(denyMsg)
+                        end
                         ML.checkOxygenAndSafety(activeFn,locs[1])
                         ML.fishingWatchdogTick(activeFn,locs[1])
                         local hunt=ML.findNeededLiveHunt(state)
@@ -21223,6 +21492,14 @@ local function mlFarmBestiaryLocation(locEntry,activeFn,state)
     local maxStallSec=240
     local lastHudSyncAt=0
     while activeFn() and alive() do
+        if ML.abortCurrentFishingReason then
+            local denyMsg=ML.abortCurrentFishingReason
+            ML.abortCurrentFishingReason=nil
+            ML.focusedLoc=nil
+            mlStopFishingAndSell()
+            mlStatus:SetText("Masterline [Locked Zone Skipped · "..locName.."]: "..tostring(denyMsg))
+            return false,"Zone locked: "..tostring(denyMsg)
+        end
         ML.checkOxygenAndSafety(activeFn,locName)
         ML.fishingWatchdogTick(activeFn,locName)
         if mlCheckMerchantAndRandomRod(activeFn,state) then
