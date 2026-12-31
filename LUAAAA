@@ -6270,15 +6270,17 @@ local function snapBobberToWater(r,b)
         local dataFW=hubState.library and hubState.library.rods and hubState.library.rods[r.Name]
         local maxLineFW=dataFW and tonumber(dataFW.LineDistance) or 45
         local distFW=(forcedWater-root.Position).Magnitude
+        -- Obsidian Trench Foil water volume sits at Y=-12368.15; sink bobber -0.65 studs into volume so server enters Luring (state 6) instantly!
+        local snapDrop=(forcedWater.Y<-11800) and 0.65 or 0.08
         if distFW<=math.max(maxLineFW*0.96,35) then
-            target=forcedWater-Vector3.new(0,0.08,0)
+            target=forcedWater-Vector3.new(0,snapDrop,0)
             player:SetAttribute("SNDirectCastStatus","Locked onto live target zone water")
             hubState.snappedBobbers[b]=target
         elseif distFW<=math.max(maxLineFW*1.25,48) then
             local dirFW=Vector3.new(forcedWater.X-root.Position.X,0,forcedWater.Z-root.Position.Z)
             if dirFW.Magnitude>0.1 then
                 local clampedXZ=root.Position+dirFW.Unit*math.max(maxLineFW*0.84,10)
-                target=Vector3.new(clampedXZ.X,forcedWater.Y-0.08,clampedXZ.Z)
+                target=Vector3.new(clampedXZ.X,forcedWater.Y-snapDrop,clampedXZ.Z)
                 player:SetAttribute("SNDirectCastStatus","Clamped live target zone water into rod range")
                 hubState.snappedBobbers[b]=target
             end
@@ -6313,6 +6315,22 @@ local function snapBobberToWater(r,b)
         local function probeOpenWater(px,pz)
             local hit=workspace:Raycast(Vector3.new(px,rayStartY,pz),Vector3.new(0,-170,0),openWaterParams)
             if not (hit and (hit.Material==Enum.Material.Water or CollectionService:HasTag(hit.Instance,"PartWater"))) then
+                -- Also check Obsidian Trench Foil water part (CanCollide=false, Y ~ -12368.15)
+                if root.Position.Y<-11800 and mobileSupport.navigation and type(mobileSupport.navigation.obsidianWaterPart)=="function" then
+                    local obsW=mobileSupport.navigation.obsidianWaterPart()
+                    if obsW then
+                        local op=RaycastParams.new()
+                        op.FilterType=Enum.RaycastFilterType.Include
+                        op.FilterDescendantsInstances={obsW}
+                        local oh=workspace:Raycast(Vector3.new(px,rayStartY,pz),Vector3.new(0,-170,0),op)
+                        if oh and (oh.Position-root.Position).Magnitude<=maxLine*0.94 then
+                            -- Ensure no solid rock sits between cast origin and this water spot
+                            if not workspace:Raycast(Vector3.new(px,oh.Position.Y+6,pz),Vector3.new(0,-6.5,0),solidCheckParams) then
+                                return oh.Position-Vector3.new(0,0.65,0)
+                            end
+                        end
+                    end
+                end
                 return nil
             end
             local pt=hit.Position
@@ -6585,7 +6603,8 @@ local function tryCast()
                 for d=14,scanMax,8 do
                     local pScan=rootNow.Position+fwd*d
                     local hit=workspace:Raycast(Vector3.new(pScan.X,rootNow.Position.Y+12,pScan.Z),Vector3.new(0,-170,0),wp)
-                    if hit and (hit.Material==Enum.Material.Water or CollectionService:HasTag(hit.Instance,"PartWater")) then
+                    local isObsW=hit and hit.Instance and hit.Instance.Name=="water" and hit.Instance.Parent and hit.Instance.Parent.Name=="ObsidianCave"
+                    if hit and (hit.Material==Enum.Material.Water or CollectionService:HasTag(hit.Instance,"PartWater") or isObsW) then
                         if not firstW then firstW=d end
                         lastW=d
                     elseif firstW then
@@ -6751,6 +6770,15 @@ local function applyReelModifiers(active,forceInit)
     local termCfg=(getgenv().SNHubTerminusActive==true) and getgenv().SNHubTerminusReelCfg or nil
     local activeRodNm=tostring(active.rodName or (active.rod and active.rod.Name) or "")
     local isTryhard=(hubState.RB.tryhardMode==true) or ((SN.Flags.AutoFishing and SN.Flags.AutoFishing:Get()==true) and activeRodNm=="Tryhard Rod")
+    local noObsDebuff=(getgenv().SNHubNoObsidianDebuff==true) or (SN.Flags.NoObsidianTrenchDebuff and SN.Flags.NoObsidianTrenchDebuff:Get()==true)
+    local obsMult=1
+    if noObsDebuff and type(getgenv().SNHubGetTrenchSuppression)=="function" then
+        local okTS,hasTS,_,mTS=pcall(getgenv().SNHubGetTrenchSuppression)
+        if okTS and hasTS and tonumber(mTS) and tonumber(mTS)>0.01 and tonumber(mTS)<0.999 then
+            obsMult=math.clamp(tonumber(mTS),0.05,0.999)
+        end
+    end
+    local obsActive=(noObsDebuff and obsMult<0.999)
     local on=isTryhard or (termCfg and termCfg.enabled==true) or (hubState.RB.controlEnabled==true)
     local fullBarOn=isTryhard or (termCfg and (termCfg.fullBar==true)) or (hubState.RB.fullBar==true)
     local useFullBar=on and fullBarOn
@@ -6765,6 +6793,29 @@ local function applyReelModifiers(active,forceInit)
     local fishMoveMult=math.max(0.08,1-(slowPct/100))
     local fishIntervalMult=1+(slowPct/100)*3.5
     local barCtrlMult=on and math.max(isTryhard and 3.5 or 1,math.clamp(tonumber(termCfg and termCfg.barControlMult or hubState.RB.barControlMult) or 1,1,4)) or 1
+    -- Compensate any remaining TrenchSuppression stat reduction cleanly on the active reel so rod stats stay at 100%!
+    if obsActive then
+        local invScale=1/obsMult
+        local rodLibEntry=hubState.library and hubState.library.rods and hubState.library.rods[activeRodNm]
+        local stCtrl=tonumber(active.stats and active.stats.Control) or (rodLibEntry and tonumber(rodLibEntry.Control) or 0)
+        local stRes=tonumber(active.stats and active.stats.Resilience) or (rodLibEntry and tonumber(rodLibEntry.Resilience) or 0)
+        local stProg=tonumber(active.stats and active.stats.ProgressSpeed) or 0
+        local stTrue=tonumber(active.stats and active.stats.TrueProgressSpeed) or 0
+        if stCtrl>0 and not useFullBar then
+            local restoredCtrl=stCtrl*invScale
+            extraBar=math.clamp(extraBar+math.max(0,restoredCtrl-stCtrl),0,0.7)
+        end
+        if stRes>0 then
+            resBonus=resBonus+math.clamp(stRes*(invScale-1),0,250)
+        end
+        if stProg>0 then
+            progBonus=progBonus+math.clamp((stProg*(invScale-1))/100,0,3)
+        end
+        if stTrue>0 then
+            trueProgBonus=trueProgBonus+math.clamp((stTrue*(invScale-1))/100,0,3)
+        end
+        barCtrlMult=math.max(barCtrlMult,math.clamp(1+(1-obsMult)*0.8,1,2.2))
+    end
     local useNoEdgeBounce=isTryhard or (termCfg and (termCfg.noEdgeBounce==true)) or (hubState.RB.noEdgeBounce==true)
     local useNoFail=isTryhard or (termCfg and (termCfg.noFail==true)) or (hubState.RB.noFail==true)
     local useFreezeFish=termCfg and (termCfg.freezeFish==true) or (hubState.RB.freezeFish==true)
@@ -6792,10 +6843,10 @@ local function applyReelModifiers(active,forceInit)
     local desiredBar=rawBarWithoutOurs
     if useFullBar then
         desiredBar=barCap
-    elseif on and extraBar>0 then
+    elseif (on or obsActive) and extraBar>0 then
         desiredBar=math.min(rawBarWithoutOurs+extraBar,barCap)
     end
-    local barAddDelta=(useFullBar or (on and extraBar>0)) and (desiredBar-rawBarWithoutOurs) or 0
+    local barAddDelta=(useFullBar or ((on or obsActive) and extraBar>0)) and (desiredBar-rawBarWithoutOurs) or 0
     hubState.RB.lastBarAdd=barAddDelta
 
     -- Apply all verified ReelController modifier channels (works across all rods & passives)
@@ -6829,6 +6880,17 @@ local function applyReelModifiers(active,forceInit)
         end
         if on and useUnlockProgress then
             active.progressLocked=false
+        end
+        -- Protect against Veiled Charybdis danger meter overflow during Obsidian Trench boss fights
+        if noObsDebuff and type(active.ActivePassives)=="table" then
+            for _,pv in pairs(active.ActivePassives) do
+                if type(pv)=="table" and type(pv.currentDanger)=="number" and pv.currentDanger>0 then
+                    pv.currentDanger=0
+                    if pv.dangerBar and pv.dangerBar:FindFirstChild("bar") then
+                        pv.dangerBar.bar.Size=UDim2.fromScale(0,1)
+                    end
+                end
+            end
         end
     end)
     -- Sync bar width strictly up to barCap (never exceeding max cap mechanically or visually)
@@ -8736,7 +8798,16 @@ mobileSupport.navigation=(function()
         for _,v in ipairs(extra or {}) do if typeof(v)=="Instance" then table.insert(out,v) end end
         return out
     end
-    N.interiorSeeds={["Carrot Garden"]=Vector3.new(3709.5,-1127.9,-1094.0),["Volcanic Vents"]=Vector3.new(-3494,-2260.5462,3858)}
+    N.interiorSeeds={["Carrot Garden"]=Vector3.new(3709.5,-1127.9,-1094.0),["Volcanic Vents"]=Vector3.new(-3494,-2260.5462,3858),["Obsidian Trench"]=Vector3.new(-1676.9,-12361.8,-52.1)}
+    function N.obsidianWaterPart()
+        local w=workspace:FindFirstChild("world")
+        local m=w and w:FindFirstChild("map")
+        local rb=m and m:FindFirstChild("Roslit Bay")
+        local cv=rb and rb:FindFirstChild("Cave")
+        local oc=cv and cv:FindFirstChild("ObsidianCave")
+        local wp=oc and oc:FindFirstChild("water")
+        return (wp and wp:IsA("BasePart")) and wp or nil
+    end
     function N.params(extra,ignoreWater)
         local p=RaycastParams.new()
         p.FilterType=Enum.RaycastFilterType.Exclude
@@ -8748,7 +8819,7 @@ mobileSupport.navigation=(function()
     function N.unsafe(hit)
         if not hit then return true end
         local v=hit.Instance
-        if hit.Material==Enum.Material.Water or CollectionService:HasTag(v,"PartWater") then return true end
+        if hit.Material==Enum.Material.Water or CollectionService:HasTag(v,"PartWater") or v==N.obsidianWaterPart() then return true end
         for _,tag in ipairs({"VolcanicLava","FreezingWater","ToxicWater","KillPart","DangerPart"}) do if v:HasTag(tag) then return true end end
         if (tonumber(v:GetAttribute("TouchDamage")) or 0)>0 then return true end
         local text=string.lower(v.Name.." "..tostring(hit.Material))
@@ -8917,6 +8988,10 @@ mobileSupport.navigation=(function()
             if hit then return hit.Position,true,"native fishing surface" end
         end
         local includes={workspace.Terrain}
+        local obsW=N.obsidianWaterPart()
+        if obsW and (zone.Position.Y<-11800 or string.find(string.lower(zone.Name),"obsidian",1,true)) then
+            table.insert(includes,obsW)
+        end
         for _,tag in ipairs({"PartWater","VolcanicLava","FreezingWater","ToxicWater"}) do
             for _,part in ipairs(CollectionService:GetTagged(tag)) do
                 if part:IsA("BasePart") and part:IsDescendantOf(workspace) then table.insert(includes,part) end
@@ -8928,7 +9003,7 @@ mobileSupport.navigation=(function()
         params.IgnoreWater=false
         for _,height in ipairs({3,12}) do
             local hit=workspace:Raycast(Vector3.new(x,top+height,z),Vector3.new(0,-math.min(half*2+height+30,240),0),params)
-            if hit and (hit.Material==Enum.Material.Water or hit.Instance:HasTag("PartWater") or hit.Instance:HasTag("VolcanicLava") or hit.Instance:HasTag("FreezingWater") or hit.Instance:HasTag("ToxicWater")) then
+            if hit and (hit.Material==Enum.Material.Water or hit.Instance==obsW or hit.Instance:HasTag("PartWater") or hit.Instance:HasTag("VolcanicLava") or hit.Instance:HasTag("FreezingWater") or hit.Instance:HasTag("ToxicWater")) then
                 local localPoint=zone.CFrame:PointToObjectSpace(hit.Position)
                 if math.abs(localPoint.Y)<=zone.Size.Y/2+3 then
                     local hazard=hit.Instance:HasTag("VolcanicLava") or hit.Instance:HasTag("FreezingWater") or hit.Instance:HasTag("ToxicWater")
@@ -8941,6 +9016,8 @@ mobileSupport.navigation=(function()
     function N.hasFishingDepth(zone,water,kind)
         if kind=="staging only" or kind=="hazardous fishing surface" or N.nativeFishingSurface(zone) then return true end
         local ignored={zone}
+        local obsW=N.obsidianWaterPart()
+        if obsW then ignored[#ignored+1]=obsW end
         for _,tag in ipairs({"PartWater","VolcanicLava","FreezingWater","ToxicWater"}) do
             for _,v in ipairs(CollectionService:GetTagged(tag)) do if v:IsA("BasePart") then ignored[#ignored+1]=v end end
         end
@@ -9024,9 +9101,12 @@ mobileSupport.navigation=(function()
                 if bestStand then break end
             end
         end
-        -- 2. Multi-ring scan around zone center (both proportional and shore-offset rings across 24 angles)
+        -- 2. Multi-ring scan around zone center (both inner-cavern shore rings & outer shore-offset rings across 24 angles)
         if not bestStand then
             local radii={}
+            if base>=160 then
+                for _,rIn in ipairs({32,62,92,125,155}) do table.insert(radii,rIn) end
+            end
             for _,fraction in ipairs({0.30,0.60,0.88,1.05,1.22,1.45,1.72}) do
                 table.insert(radii,math.clamp(base*fraction,5,320))
             end
@@ -9211,7 +9291,7 @@ local SELLER_EXACT_COORDS={
     ["Rod Of The Zenith"]=Vector3.new(-13625.1,-11034.4,357.6),
     ["Ethereal Prism Rod"]=Vector3.new(-4359.8,-11172.4,3718.9),
     ["Leviathan's Fang Rod"]=Vector3.new(-2297.7,-11185.3,7138.9),
-    ["Chasm-Stalker"]=Vector3.new(-1663.5,-12354.1,-98.6),
+    ["Chasm-Stalker"]=Vector3.new(-1629.8,-12354.5,83.5),
     ["Great Rod of Oscar"]=Vector3.new(122.1,-439.1,3786.4),
     ["Eidolon Rod"]=Vector3.new(4442.2,-2679.7,-4680.1),
     ["Free Spirit Rod"]=Vector3.new(-477.2,-807.8,-138.0),
@@ -10498,7 +10578,7 @@ local okAb,errAb=pcall(function()
             return
         end
         -- Turn off conflicting farm loops so Auto Bestiary runs cleanly without interruption
-        for _,flagName in ipairs({"AutoMasterlineRod","AutoEvent","AutoFabulousRod","AutoRodMastery","AutoGetRod","FastLevelFarm","TopCoinFarm"}) do
+        for _,flagName in ipairs({"AutoObsidianTrench","AutoMasterlineRod","AutoEvent","AutoFabulousRod","AutoRodMastery","AutoGetRod","FastLevelFarm","TopCoinFarm"}) do
             local fl=SN.Flags[flagName]
             if fl and fl:Get() then pcall(function() fl:Set(false) end) end
         end
@@ -10701,6 +10781,349 @@ local okAb,errAb=pcall(function()
     task.delay(1.8,function() if alive() then pcall(refreshDropdownsAndScan) end end)
 end)
 if not okAb then warn("[SN] Auto Bestiary Module: "..tostring(errAb)) end
+end
+
+-- ============================================================================
+-- OBSIDIAN TRENCH (FULL AUTO 100% BESTIARY + ANTI DEBUFF + CHASM-STALKER)
+-- Placed directly in the Rods (Joran) tab AND synced with Auto Masterline Rod!
+-- ============================================================================
+do
+local okOt,errOt=pcall(function()
+    local otCard=rodTab:CreateSection("Obsidian Trench (Full Auto & Anti Debuff)",1)
+    local otStatusLabel=otCard:CreateLabel("Obsidian Trench: OFF · Ready")
+    local otOverviewPara=otCard:CreateParagraph({Title="Obsidian Trench Live Status",Content="Scan Obsidian Trench Bestiary (12 fish), live TrenchSuppression status, and Chasm-Stalker progress."})
+
+    local otWeatherOn=true
+    local otAuroraOn=true
+    local otAutoBuyChasm=true
+    local otCurrentStep="Idle"
+    local otRunSerial=0
+    local otGuardSerial=0
+
+    local function readObsidianSummary()
+        local ml=getgenv().SNHubMasterlineML
+        local st=(ml and type(ml.scanState)=="function") and select(2,pcall(ml.scanState)) or nil
+        local pct,found,total=0,0,12
+        if ml and type(ml.getIslandBestiaryPct)=="function" then
+            pct,found,total=ml.getIslandBestiaryPct("Obsidian Trench",false)
+        end
+        local miss=(st and st.missingByLoc and st.missingByLoc["Obsidian Trench"]) or {}
+        local norm,ev={},{}
+        if ml and type(ml.splitNormalAndEventFish)=="function" then
+            norm,ev=ml.splitNormalAndEventFish(miss)
+        end
+        local hasSup,redPct,multVal,remSec=false,0,1,0
+        if ml and type(ml.getTrenchSuppressionState)=="function" then
+            hasSup,redPct,multVal,remSec=ml.getTrenchSuppressionState(false)
+        end
+        local inTrench=(ml and type(ml.isInObsidianTrench)=="function") and ml.isInObsidianTrench() or false
+        local liveBoss=nil
+        local fz=mobileSupport.getFishingZones()
+        if fz then
+            for _,z in ipairs(fz:GetChildren()) do
+                if z:IsA("BasePart") then
+                    local zn=string.lower(z.Name)
+                    if zn:find("skolopendra",1,true) then liveBoss="Skolopendra Hunt" break
+                    elseif zn:find("charybdis",1,true) then liveBoss="Veiled Charybdis Hunt" break end
+                end
+            end
+        end
+        local ownsChasm=ownedRod("Chasm-Stalker")
+        return {
+            st=st,pct=pct,found=found,total=math.max(1,total),
+            miss=miss,norm=norm,ev=ev,
+            hasSup=hasSup,red=redPct,mult=multVal,rem=remSec,
+            inTrench=inTrench,liveBoss=liveBoss,ownsChasm=ownsChasm,
+        }
+    end
+
+    local function refreshObsidianOverview(stepText)
+        if stepText then otCurrentStep=stepText end
+        local info=readObsidianSummary()
+        local debuffTxt="None (Outside Trench)"
+        if info.hasSup then
+            debuffTxt=string.format("-%d%% (Mult %.2fx · Refresh %.0fs)",math.floor(info.red or 0),tonumber(info.mult) or 1,tonumber(info.rem) or 0)
+        elseif info.inTrench then
+            debuffTxt="Clean 0% ✓"
+        end
+        local guardOn=(getgenv().SNHubNoObsidianDebuff==true) or (SN.Flags.NoObsidianTrenchDebuff and SN.Flags.NoObsidianTrenchDebuff:Get()==true)
+        local chasmTxt=info.ownsChasm and "Owned ✓" or ((info.pct>=100) and "Ready to Buy (5M C$)" or string.format("Need 100%% (Now %.0f%%)",info.pct))
+        local lines={
+            string.format("Bestiary: %d/%d (%.0f%%) · Normal left: %d · Boss left: %d",info.found,info.total,info.pct,#info.norm,#info.ev),
+            string.format("Live Hunt: %s · Chasm-Stalker: %s",info.liveBoss and (info.liveBoss.." SPAWNED!") or "None active",chasmTxt),
+            string.format("Rod Debuff: %s · Anti-Debuff: %s",debuffTxt,guardOn and "ON ✓" or "OFF"),
+        }
+        if #info.norm>0 then
+            table.insert(lines,"Next Normal: "..table.concat(info.norm,", ",1,math.min(4,#info.norm)))
+        elseif #info.ev>0 then
+            table.insert(lines,"Remaining Bosses: "..table.concat(info.ev,", "))
+        end
+        table.insert(lines,"Status: "..tostring(otCurrentStep))
+        otOverviewPara:SetContent(table.concat(lines,"\n"))
+        return info
+    end
+
+    otCard:CreateToggle({Name="Anti Obsidian Trench Debuff (Full Rod Stats)",Default=false,Flag="NoObsidianTrenchDebuff",Callback=function(on,active)
+        otGuardSerial+=1
+        local myGuard=otGuardSerial
+        getgenv().SNHubNoObsidianDebuff=on==true
+        if not on then
+            otStatusLabel:SetText("Obsidian Trench: Anti-Debuff OFF")
+            pcall(refreshObsidianOverview)
+            return
+        end
+        otStatusLabel:SetText("Obsidian Trench: Anti-Debuff ON (Auto Crystal Absorb + Full Reel Stats)")
+        pcall(refreshObsidianOverview,"Anti-Debuff active ✓")
+        task.spawn(function()
+            while active() and alive() and otGuardSerial==myGuard do
+                local ml=getgenv().SNHubMasterlineML
+                if ml and type(ml.isInObsidianTrench)=="function" and ml.isInObsidianTrench() then
+                    pcall(ml.maintainObsidianTrenchProtection,active,false)
+                end
+                pcall(refreshObsidianOverview)
+                task.wait(1.5)
+            end
+            if otGuardSerial==myGuard then
+                local autoOtOn=SN.Flags.AutoObsidianTrench and SN.Flags.AutoObsidianTrench:Get()==true
+                local mlInObs=getgenv().SNHubMasterlineML and getgenv().SNHubMasterlineML._inObsidianSession==true
+                if not autoOtOn and not mlInObs then
+                    getgenv().SNHubNoObsidianDebuff=false
+                end
+            end
+        end)
+    end})
+
+    otCard:CreateToggle({Name="Auto Weather & Time Totems (Obsidian Trench)",Default=true,Flag="AutoObsidianWeather",Callback=function(on)
+        otWeatherOn=on==true
+        local ml=getgenv().SNHubMasterlineML
+        if ml and SN.Flags.AutoObsidianTrench and SN.Flags.AutoObsidianTrench:Get() then ml.autoWeatherTotem=otWeatherOn end
+    end})
+
+    otCard:CreateToggle({Name="Auto Aurora + Merlin Luck (High-Rarity / Bosses)",Default=true,Flag="AutoObsidianAurora",Callback=function(on)
+        otAuroraOn=on==true
+        local ml=getgenv().SNHubMasterlineML
+        if ml and SN.Flags.AutoObsidianTrench and SN.Flags.AutoObsidianTrench:Get() then
+            ml.autoAuroraHighRarity=otAuroraOn
+            ml.autoMerlinHighRarity=otAuroraOn
+            if not otAuroraOn and type(ml.syncHighRarityAurora)=="function" then pcall(ml.syncHighRarityAurora,nil,true) end
+        end
+    end})
+
+    otCard:CreateToggle({Name="Auto Buy Chasm-Stalker at 100% (5M C$)",Default=true,Flag="AutoObsidianBuyChasm",Callback=function(on)
+        otAutoBuyChasm=on==true
+    end})
+
+    otCard:CreateToggle({Name="Enable Full Auto Obsidian Trench (100% Bestiary)",Default=false,Flag="AutoObsidianTrench",Callback=function(on,active)
+        otRunSerial+=1
+        local mySer=otRunSerial
+        local ml=getgenv().SNHubMasterlineML
+        local sup=getgenv().SNHubProgression
+        if not on then
+            local userGuard=SN.Flags.NoObsidianTrenchDebuff and SN.Flags.NoObsidianTrenchDebuff:Get()==true
+            getgenv().SNHubNoObsidianDebuff=userGuard
+            if ml then
+                ml._inObsidianSession=false
+                if type(ml.syncHighRarityAurora)=="function" then pcall(ml.syncHighRarityAurora,nil,true) end
+                if type(ml.stopFishingAndSell)=="function" then pcall(ml.stopFishingAndSell) end
+                if type(ml.stopMovingZoneTracker)=="function" then pcall(ml.stopMovingZoneTracker) end
+            end
+            otCurrentStep="Stopped"
+            otStatusLabel:SetText("Obsidian Trench: OFF")
+            pcall(refreshObsidianOverview,"Stopped")
+            return
+        end
+        if not (ml and type(ml.scanState)=="function" and type(ml.farmBestiaryLocation)=="function") then
+            otStatusLabel:SetText("Obsidian Trench: engine initializing — retry in 1s")
+            if SN.Flags.AutoObsidianTrench then SN.Flags.AutoObsidianTrench:Set(false,true) end
+            return
+        end
+        for _,flagName in ipairs({"AutoBestiaryFull","AutoMasterlineRod","AutoEvent","AutoFabulousRod","AutoRodMastery","AutoGetRod","FastLevelFarm","TopCoinFarm"}) do
+            local fl=SN.Flags[flagName]
+            if fl and fl:Get() then pcall(function() fl:Set(false) end) end
+        end
+
+        -- Arm Obsidian Trench Debuff Protection automatically!
+        getgenv().SNHubNoObsidianDebuff=true
+        if SN.Flags.NoObsidianTrenchDebuff and not SN.Flags.NoObsidianTrenchDebuff:Get() then
+            pcall(function() SN.Flags.NoObsidianTrenchDebuff:Set(true) end)
+        end
+        local prevWeather=ml.autoWeatherTotem
+        local prevAurora=ml.autoAuroraHighRarity
+        local prevMerlin=ml.autoMerlinHighRarity
+        local prevLiveHunts=ml.liveHunts
+        local prevFeatured=sup and sup.featuredBestiaryRod or nil
+        ml.autoWeatherTotem=otWeatherOn
+        ml.autoAuroraHighRarity=otAuroraOn
+        ml.autoMerlinHighRarity=otAuroraOn
+        ml.liveHunts=true
+        if sup then
+            sup.allowDisturbanceSwap=true
+            sup.keepEquippedRod=false
+            local abState=getgenv().SNHubAutoBestiary and type(getgenv().SNHubAutoBestiary.getState)=="function" and getgenv().SNHubAutoBestiary.getState() or nil
+            if abState and abState.featuredRod then sup.featuredBestiaryRod=abState.featuredRod end
+        end
+
+        task.spawn(function()
+            while active() and alive() and otRunSerial==mySer do
+                pcall(refreshObsidianOverview)
+                task.wait(1.5)
+            end
+        end)
+
+        otStatusLabel:SetText("Obsidian Trench: ON · Scanning 12 fish & arming crystal protection...")
+        while active() and alive() and otRunSerial==mySer do
+            local okStep,errStep=pcall(function()
+                getgenv().SNHubNoObsidianDebuff=true
+                ml.autoWeatherTotem=otWeatherOn
+                ml.autoAuroraHighRarity=otAuroraOn
+                ml.autoMerlinHighRarity=otAuroraOn
+                ml.liveHunts=true
+
+                local st=ml.scanState()
+                if not st then
+                    otCurrentStep="Waiting for Bestiary data..."
+                    task.wait(1.5)
+                    return
+                end
+                local pct,found,total=ml.getIslandBestiaryPct("Obsidian Trench",false)
+                local miss=st.missingByLoc and st.missingByLoc["Obsidian Trench"] or {}
+                if #miss==0 or (total>0 and pct>=100) then
+                    if otAutoBuyChasm and not ownedRod("Chasm-Stalker") then
+                        local coinsNow=(player:FindFirstChild("leaderstats") and player.leaderstats:FindFirstChild("C$") and player.leaderstats["C$"].Value) or 0
+                        if coinsNow>=5000000 then
+                            otCurrentStep="100% Complete! Buying Chasm-Stalker (5M C$)..."
+                            otStatusLabel:SetText("Obsidian Trench: 100% ✓ · Buying Chasm-Stalker...")
+                            if type(ml.stopFishingAndSell)=="function" then pcall(ml.stopFishingAndSell) end
+                            chosenRod="Chasm-Stalker"
+                            pcall(function() withPurchase(getRod) end)
+                            task.wait(1.5)
+                        end
+                    end
+                    otCurrentStep="Obsidian Trench 100% Bestiary COMPLETE ✓"
+                    otStatusLabel:SetText("Obsidian Trench: 100% COMPLETE ✓")
+                    SN:Notify({Title="Obsidian Trench 100%!",Content="All 12 Obsidian Trench fish discovered!",Duration=7})
+                    if SN.Flags.AutoObsidianTrench then SN.Flags.AutoObsidianTrench:Set(false) end
+                    return
+                end
+
+                -- 1. Check live Obsidian Trench hunts FIRST (Skolopendra / Veiled Charybdis)
+                local fz=mobileSupport.getFishingZones()
+                if fz then
+                    for _,z in ipairs(fz:GetChildren()) do
+                        if z:IsA("BasePart") then
+                            local zn=string.lower(z.Name)
+                            local targetBoss=nil
+                            if zn:find("skolopendra",1,true) and table.find(miss,"Skolopendra") then
+                                targetBoss="Skolopendra"
+                            elseif zn:find("charybdis",1,true) and table.find(miss,"Veiled Charybdis") then
+                                targetBoss="Veiled Charybdis"
+                            end
+                            if targetBoss and type(ml.farmLiveHunt)=="function" then
+                                otCurrentStep="LIVE BOSS HUNT: "..targetBoss.." ("..z.Name..")"
+                                otStatusLabel:SetText("Obsidian Trench [BOSS HUNT]: "..targetBoss)
+                                ml.farmLiveHunt({zone=z,name=z.Name,label=targetBoss,fishName=targetBoss,reason="Obsidian Trench Boss: "..targetBoss},active,st)
+                                return
+                            end
+                        end
+                    end
+                end
+
+                -- 2. Farm all 10 normal Obsidian Trench fish from verified dry stone shore with auto crystal absorb!
+                local norm,ev=ml.splitNormalAndEventFish(miss)
+                if #norm>0 then
+                    otCurrentStep=string.format("Farming Normal Fish (%d left · Target: %s)",#norm,tostring(norm[1]))
+                    otStatusLabel:SetText(string.format("Obsidian Trench [%d/%d]: %d normal left (%s)",found,total,#norm,tostring(norm[1])))
+                    local okF,whyF=ml.farmBestiaryLocation({loc="Obsidian Trench",fish=miss,unlocksRods={"Chasm-Stalker"},isRodGate=true},active,st)
+                    if not okF then
+                        otCurrentStep="Retry: "..tostring(whyF)
+                        otStatusLabel:SetText("Obsidian Trench: "..tostring(whyF))
+                        task.wait(2.0)
+                    end
+                    return
+                end
+
+                -- 3. All 10 normal fish complete! Spawn Skolopendra / Veiled Charybdis with High-Disturbance + Sundial/Weather!
+                if #ev>0 and type(ml.runEndgameEventSpawner)=="function" then
+                    otCurrentStep="Boss Spawner (Disturbance/Weather): "..table.concat(ev,", ")
+                    otStatusLabel:SetText("Obsidian Trench [Boss Spawner]: "..tostring(ev[1]))
+                    ml.runEndgameEventSpawner(active,st,"Obsidian Trench")
+                    task.wait(1.5)
+                    return
+                end
+            end)
+            if not okStep then
+                otCurrentStep="Error: "..tostring(errStep)
+                otStatusLabel:SetText("Obsidian Trench retry: "..tostring(errStep))
+                task.wait(2.5)
+            end
+            task.wait(0.6)
+        end
+
+        -- Clean restore
+        if sup and prevFeatured~=nil then sup.featuredBestiaryRod=prevFeatured end
+        if ml then
+            ml._inObsidianSession=false
+            ml.autoWeatherTotem=prevWeather
+            ml.autoAuroraHighRarity=prevAurora
+            ml.autoMerlinHighRarity=prevMerlin
+            ml.liveHunts=prevLiveHunts
+            if type(ml.syncHighRarityAurora)=="function" then pcall(ml.syncHighRarityAurora,nil,true) end
+            if type(ml.stopFishingAndSell)=="function" then pcall(ml.stopFishingAndSell) end
+            if type(ml.stopMovingZoneTracker)=="function" then pcall(ml.stopMovingZoneTracker) end
+        end
+        local userGuard=SN.Flags.NoObsidianTrenchDebuff and SN.Flags.NoObsidianTrenchDebuff:Get()==true
+        getgenv().SNHubNoObsidianDebuff=userGuard
+        otStatusLabel:SetText("Obsidian Trench: OFF")
+    end})
+
+    otCard:CreateButton({Name="Teleport to Obsidian Trench (Dry Shore)",Callback=function()
+        task.spawn(function()
+            local ml=getgenv().SNHubMasterlineML
+            local dest=Vector3.new(-1676.9,-12361.8,-52.1)
+            safeRequestStream(dest,1.0)
+            local okTp=false
+            if ml and type(ml.directTeleportToWaterZone)=="function" then
+                okTp=pcall(ml.directTeleportToWaterZone,"Obsidian Trench")
+            end
+            if not okTp then
+                local c=player.Character
+                local hrp=c and c:FindFirstChild("HumanoidRootPart")
+                if c and hrp then
+                    c:PivotTo(CFrame.lookAt(dest,Vector3.new(-1677.3,-12368.1,-40.0)))
+                    hrp.AssemblyLinearVelocity=Vector3.zero
+                end
+            end
+            if SN.Flags.NoObsidianTrenchDebuff and SN.Flags.NoObsidianTrenchDebuff:Get() and ml and type(ml.absorbObsidianCrystals)=="function" then
+                task.wait(0.8)
+                pcall(ml.absorbObsidianCrystals,alive,true)
+            end
+            pcall(refreshObsidianOverview,"Teleported to Obsidian Trench Dry Shore ✓")
+        end)
+    end})
+
+    otCard:CreateButton({Name="Absorb Glowing Crystals Now (Weaken Debuff)",Callback=function()
+        task.spawn(function()
+            local ml=getgenv().SNHubMasterlineML
+            if not (ml and type(ml.absorbObsidianCrystals)=="function") then return end
+            local ok,msg=ml.absorbObsidianCrystals(alive,true)
+            otStatusLabel:SetText("Obsidian Trench: "..tostring(msg))
+            pcall(refreshObsidianOverview,tostring(msg))
+        end)
+    end})
+
+    otCard:CreateParagraph({Title="How Obsidian Trench & Anti-Debuff Works",Content="• Anti-Debuff (Server + Client): otomatis menyerap 4 Glowing Obsidian Crystals (hold 0s, kembali ke titik awal tanpa ganggu reel) untuk menurunkan TrenchSuppression dari -90% ke -5% (0.955x server stats) dan refresh 1 crystal tiap ~21 detik, ditambah kompensasi sisa stat pada ReelController + proteksi meter bahaya Veiled Charybdis!\n• Full Auto Obsidian Trench (12 Ikan): menyelesaikan 10 ikan normal di tepi batu solid (0% cast rejected), otomatis intercept Live Hunt Skolopendra & Veiled Charybdis, memakai Weather/Time Totems + Aurora/Merlin Luck, lalu otomatis membeli Chasm-Stalker (5M C$) saat 100%.\n• Otomatis aktif juga saat Auto Masterline Rod masuk ke Obsidian Trench!"})
+
+    getgenv().SNHubObsidianTrench={
+        refresh=refreshObsidianOverview,
+        getSummary=readObsidianSummary,
+        absorbNow=function()
+            local ml=getgenv().SNHubMasterlineML
+            return ml and ml.absorbObsidianCrystals and ml.absorbObsidianCrystals(alive,true)
+        end,
+    }
+    task.delay(2.2,function() if alive() then pcall(refreshObsidianOverview) end end)
+end)
+if not okOt then warn("[SN] Obsidian Trench Module: "..tostring(errOt)) end
 end
 
 -- ============================================================================
@@ -11405,10 +11828,27 @@ return function(D,Model)
             if not appraiseUseNpcFallback then return false,"Appraise Anywhere gamepass not owned; enable Moosewood NPC Fallback" end
             local mlApi=getgenv().SNHubMasterlineML
             if not (mlApi and type(mlApi.appraiseOnceAtNpc)=="function") then return false,"Moosewood Appraiser helper unavailable" end
-            local okN,newKeyOrErr=mlApi.appraiseOnceAtNpc(id,item.name,alive)
+            local okN,newKeyOrErr=mlApi.appraiseOnceAtNpc(id,item.name,alive,true)
             if not okN then return false,tostring(newKeyOrErr) end
+            -- Auto-re-equip the newly appraised fish key if server unequipped it so Auto Appraise NEVER stops after 1x!
+            if type(newKeyOrErr)=="string" then
+                local curIdNow=inventoryController and inventoryController.EquippedItemId and tostring(inventoryController.EquippedItemId) or nil
+                if curIdNow~=newKeyOrErr and type(mlApi.equipToolByName)=="function" then
+                    pcall(mlApi.equipToolByName,item.name,newKeyOrErr)
+                end
+            end
         end
         local newId,after=equippedAppraiseItem()
+        if not after then
+            local invTbl=dc and dc.InventoryReplicator and dc.InventoryReplicator.Data and dc.InventoryReplicator.Data.Inventory
+            if type(invTbl)=="table" then
+                for k,e in pairs(invTbl) do
+                    if type(e)=="table" and tostring(e.name)==tostring(item.name) and e.sub and e.sub.Favourited~=true then
+                        newId,after=k,e break
+                    end
+                end
+            end
+        end
         if not after or tostring(after.name)~=tostring(item.name) then return false,"equipped item changed; Appraise stopped" end
         local afterTraits=formatFishTraits(after.sub)
         local afterMutation=tostring(after.sub and after.sub.Mutation or "Normal")
@@ -11433,7 +11873,12 @@ return function(D,Model)
         if ok and done then SN:Notify({Title="Mutation Reached",Content=tostring(message),Duration=5}) end
     end})
     appraiseCard:CreateToggle({Name="Auto Appraise Held Fish",Default=false,Flag="AutoAppraise",Callback=function(on,active)
-        if not on then appraiseStatus:SetText("Appraise: OFF") return end
+        local mlApi=getgenv().SNHubMasterlineML
+        if not on then
+            if mlApi and type(mlApi.closeAppraiserSession)=="function" then pcall(mlApi.closeAppraiserSession) end
+            appraiseStatus:SetText("Appraise: OFF")
+            return
+        end
         if (appraiseTarget=="Select Mutation" or appraiseTarget=="") and not appraiseNeedShiny and not appraiseNeedSparkling and not appraiseStopMissingRod then appraiseStatus:SetText("Appraise: select a target mutation, Shiny, or Sparkling first") local flag=SN.Flags.AutoAppraise if flag then flag:Set(false,true) end return end
         while active() and alive() do
             local ok,message,done=appraiseCurrentFish()
@@ -11442,8 +11887,9 @@ return function(D,Model)
                 if ok and done then SN:Notify({Title="Appraise Target Reached!",Content=tostring(message),Duration=5}) end
                 break
             end
-            task.wait(ownsAppraiseAnywherePass() and 0.45 or 0.35)
+            task.wait(0.04)
         end
+        if mlApi and type(mlApi.closeAppraiserSession)=="function" then pcall(mlApi.closeAppraiserSession) end
         if alive() and SN.Flags.AutoAppraise then SN.Flags.AutoAppraise:Set(false,true) end
     end})
     appraiseCard:CreateParagraph({Title="Smart Auto Appraise",Content="Supports single Mutation OR Combo targets (Shiny + Mutation, Sparkling + Mutation, Shiny + Sparkling + Mutation). Automatically detects Appraise Anywhere gamepass (986882975) and falls back to Moosewood Appraiser NPC when unowned, tracking the new fish key on every roll!"})
@@ -12866,14 +13312,46 @@ local function questNpc(data,raw)
     if not location then
         for _,entry in ipairs(data.NavigationTargets or {}) do if entry.Zone then location=entry.Zone break end end
     end
+    -- Fallback coordinate map for quests with empty NavigationTargets (e.g. ScoriaGuard-1, LostDiver, CrimsonGuard1Quest, Drylands, Olivia)
+    local fallbackCoord=nil
+    local mlRef=getgenv().SNHubMasterlineML
+    local tagStr=string.lower(tostring(data and data.AcceptIndicatorTag or "").." "..tostring(data and data.Id or ""))
+    if not location then
+        if tagStr:find("scoria",1,true) then location="Scoria Reach" fallbackCoord=Vector3.new(-5218.9,195.0,-1519.7)
+        elseif tagStr:find("crimson",1,true) then location="Luminescent Cavern"
+        elseif tagStr:find("lostdiver",1,true) or tagStr:find("deep diver",1,true) then fallbackCoord=Vector3.new(3224,130,847)
+        elseif tagStr:find("dryland",1,true) then location="Drylands"
+        elseif tagStr:find("olivia",1,true) then fallbackCoord=Vector3.new(-2615,-316,-2448)
+        elseif tagStr:find("deadman",1,true) or tagStr:find("oscar",1,true) then location="Forsaken Shores"
+        elseif tagStr:find("glimmerfin",1,true) then location="Roslit Bay"
+        elseif tagStr:find("merlin",1,true) then fallbackCoord=Vector3.new(-949.85,222.27,-990.86)
+        elseif tagStr:find("cultist",1,true) then location="Terrapin Island"
+        end
+    end
+    if not fallbackCoord and location and mlRef and mlRef.AREA_COORDS and mlRef.AREA_COORDS[location] then
+        fallbackCoord=mlRef.AREA_COORDS[location]
+    end
     local marker=location and mobileSupport.poiChild(location)
-    if marker then
-        local ok=teleportTo(marker.Position,marker.Position.Y-60)
+    local destPos=(marker and marker.Position) or fallbackCoord
+    if destPos then
+        safeRequestStream(destPos,0.6)
+        local ok=teleportTo(destPos+Vector3.new(0,3,0),destPos.Y-60)
         if ok then
-            task.wait(0.5)
+            task.wait(0.6)
             for _,tag in ipairs(targets) do
+                for _,instance in ipairs(CollectionService:GetTagged(tag)) do
+                    if instance:IsDescendantOf(workspace) then
+                        local model=instance:IsA("Model") and instance or instance:FindFirstAncestorOfClass("Model")
+                        if model and model:FindFirstChildWhichIsA("ProximityPrompt",true) then return model end
+                    end
+                end
                 local named=npcs and npcs:FindFirstChild(tag,true)
                 if named then return named end
+                for _,candidate in ipairs(npcs and npcs:GetDescendants() or {}) do
+                    if candidate:IsA("Model") and candidate:FindFirstChildWhichIsA("ProximityPrompt",true)
+                        and (candidate:GetAttribute("Nav/Tag")==tag or candidate:GetAttribute("NpcType")==tag or candidate:GetAttribute("UID")==tag
+                            or candidate.Name:lower():gsub("[^%w]","")==tostring(tag):lower():gsub("[^%w]","")) then return candidate end
+                end
             end
         end
     end
@@ -15810,6 +16288,10 @@ end)();
         end
         local target=hubState.library and hubState.library.fish and hubState.library.fish[name]
         local tier=P.ClassifyTier(name,forcedTier)
+        -- Obsidian Trench suppresses rod stats & LineDistance: always upgrade to Best Rod unless explicitly forced!
+        if not forcedTier and locationHint and string.find(string.lower(tostring(locationHint)),"obsidian",1,true) then
+            tier="Best"
+        end
         local needed=target and type(target.WeightPool)=="table" and (tonumber(target.WeightPool[2]) or 0)/10 or 0
         local rods=dc and dc.PlayerDataReplicator and dc.PlayerDataReplicator.Data and dc.PlayerDataReplicator.Data.Rods or {}
         local function canUseRod(rName)
@@ -16345,7 +16827,7 @@ end)();
                     report("Bait optional skip ("..tostring(wantBait).."): "..tostring(baitWhy).." · fishing anyway")
                 end
             end
-            return P.EquipRodFor(name)
+            return P.EquipRodFor(name,nil,loc)
         elseif method=="CrabCage" then
             local cageName="Crab Cage"
             local _,pool=P.CageZone(name)
@@ -17136,7 +17618,7 @@ local ML={
         ["Zeus's Thunder of Chaos"]=Vector3.new(-8843.8,-3431.9,700.0),
         ["Hades' Underworld of Indefinite"]=Vector3.new(-8586.8,-4029.4,404.5),
         ["Olympian Fissure"]=Vector3.new(-8828.3,-4273.4,-555.0),
-        ["Obsidian Trench"]=Vector3.new(-1663.5,-12354.1,-98.6),
+        ["Obsidian Trench"]=Vector3.new(-1676.9,-12361.8,-52.1),
         ["Carrot Garden"]=Vector3.new(3709.5,-1127.9,-1094.0),
         ["Shark Sanctuary"]=Vector3.new(-4011.7,-1845.3,-907.1),
     },
@@ -17308,7 +17790,7 @@ local EVENT_ONLY_FISH_SET={
     ["Leviathan"]=true,["Profane Leviathan"]=true,["Pliosaur"]=true,
     ["Goldwraith"]=true,["Omnithal"]=true,["Reef Titan"]=true,
     ["Terrosunder"]=true,["Livyatan"]=true,["Styx Angler"]=true,
-    ["Skolopendra"]=true,["Tidecrasher Archon"]=true,["Kerauno Wyrm"]=true,
+    ["Skolopendra"]=true,["Veiled Charybdis"]=true,["Tidecrasher Archon"]=true,["Kerauno Wyrm"]=true,
     ["Helios Sunray"]=true,["Legionnaire Lamprey"]=true,["Goliath Siphonophore"]=true,
     ["Monstrous Cusk"]=true,["Abaia"]=true,["Lovestorm Eel"]=true,
     ["Northstar Serpent"]=true,["Northstar Shark"]=true,["Hollyfrost Serpent"]=true,
@@ -17363,6 +17845,8 @@ function ML.isLiveHuntSpawnedForFish(fishName)
                 or (fl:find("whale",1,true) and zn:find("whale",1,true))
                 or (fl:find("mossjaw",1,true) and zn:find("mossjaw",1,true))
                 or (fl:find("scylla",1,true) and zn:find("scylla",1,true))
+                or (fl:find("skolopendra",1,true) and zn:find("skolopendra",1,true))
+                or (fl:find("charybdis",1,true) and zn:find("charybdis",1,true))
                 or (fl:find("shark",1,true) and zn:find("shark",1,true)) then
                 return true,z
             end
@@ -18444,8 +18928,21 @@ function ML.findZonePartDirect(fishNames,locationNames,allowUnverified)
             end
         end
         if rank>-math.huge and not low:find("roaming",1,true) then
+            -- Never accidentally select Obsidian Trench boss hunt sub-pools when targeting the normal Obsidian Trench pool!
+            if low:find("obsidian trench -",1,true) then
+                local wantObsBoss=false
+                for _,fn in ipairs(fishNames or {}) do
+                    local fl=string.lower(tostring(fn))
+                    if fl:find("skolopendra",1,true) or fl:find("charybdis",1,true) then wantObsBoss=true break end
+                end
+                for _,ln in ipairs(locations) do
+                    if ln:find("skolopendra",1,true) or ln:find("charybdis",1,true) then wantObsBoss=true break end
+                end
+                if not wantObsBoss then rank-=450 end
+            end
             local _,real=ML.probeZoneWaterSurface(z,z.Position.X,z.Position.Z)
-            if real or (allowUnverified and z.Position.Y<0 and z.Size.Y<=24) then
+            local allowInteriorUnstreamed=(allowUnverified and z.Position.Y<0 and (z.Size.Y<=24 or low=="obsidian trench" or (mobileSupport.navigation and mobileSupport.navigation.interiorSeeds and mobileSupport.navigation.interiorSeeds[z.Name]~=nil)))
+            if real or allowInteriorUnstreamed then
                 if not real then rank-=1000 end
                 rank+=z.Size.Y<=18 and 100 or 0
                 if z.Size.Y>25 and z.Size.X>420 and z.Size.Z>420 then rank-=250 end
@@ -18840,6 +19337,8 @@ function ML.healCastRejection(forceEnableAnchor)
 end
 
 function ML.routeExactZone(zone)
+    ML._routingBusy=true
+    local okRoute,r1,r2=pcall(function()
     if not (zone and zone:IsA("BasePart") and zone:IsDescendantOf(workspace)) then return false,"Event/zone has ended or is not loaded" end
     ML.stopMovingZoneTracker()
     local current=player.Character and player.Character:FindFirstChild("HumanoidRootPart")
@@ -18861,6 +19360,61 @@ function ML.routeExactZone(zone)
                     safeRequestStream(sib.Position,0.25)
                     local s2,w2=ML.findRealSolidBankForZone(sib,line)
                     if s2 and w2 then zone,stand,water=sib,s2,w2 break end
+                end
+            end
+        end
+    end
+    local isObsZone=string.find(string.lower(tostring(zone.Name or "")),"obsidian trench",1,true)~=nil or (zone.Position.Y<-11800 and (zone.Position-Vector3.new(-1658,-12360,55)).Magnitude<1300)
+    -- Deep underground cavern streaming (Obsidian Trench & other interiorSeeds):
+    -- Stage inside the cavern first so rock shores & water stream in BEFORE running findBank (NEVER land on cave roof!)
+    local interiorSeed=mobileSupport.navigation.interiorSeeds and mobileSupport.navigation.interiorSeeds[zone.Name]
+    if not interiorSeed and isObsZone then
+        interiorSeed=Vector3.new(-1676.9,-12361.8,-52.1)
+    end
+    if not stand and interiorSeed then
+        safeRequestStream(interiorSeed,1.2)
+        local c0=player.Character
+        local root0=c0 and c0:FindFirstChild("HumanoidRootPart")
+        if root0 and (root0.Position-interiorSeed).Magnitude>180 then
+            mobileSupport.navigation.moveRoot(interiorSeed,Vector3.new(-1677.3,-12368.1,-40.0))
+        end
+        local dlSeed=os.clock()+2.6
+        repeat
+            task.wait(0.15)
+            stand,water=ML.findRealSolidBankForZone(zone,line)
+        until (stand and water) or not alive() or os.clock()>=dlSeed
+    end
+    if not stand and isObsZone then
+        -- Guaranteed verified LOW-WATER-EDGE dry stone shore fallback inside Obsidian Trench cavern (fits even short LineDistance=20..30 rods!)
+        local obsShores={
+            {stand=Vector3.new(-1533.0,-12355.9,55.0),water=Vector3.new(-1561.0,-12368.1,55.0)},
+            {stand=Vector3.new(-1676.9,-12361.8,-52.1),water=Vector3.new(-1677.3,-12368.1,-34.0)},
+            {stand=Vector3.new(-1779.2,-12354.4,22.8),water=Vector3.new(-1767.7,-12368.1,26.0)},
+        }
+        local isNormalObs=(string.lower(tostring(zone.Name or ""))=="obsidian trench")
+        if isNormalObs then
+            local pFloor=mobileSupport.navigation.params({zone},false)
+            for _,cand in ipairs(obsShores) do
+                local hF=workspace:Raycast(cand.stand+Vector3.new(0,8,0),Vector3.new(0,-22,0),pFloor)
+                if hF and not mobileSupport.navigation.unsafe(hF) and hF.Normal.Y>=0.65 and hF.Position.Y<-12340 and hF.Position.Y>-12367 then
+                    local candStand=hF.Position+Vector3.new(0,mobileSupport.navigation.rootHeight(),0)
+                    -- Clamp water target within 84% of rod LineDistance along the direction toward open water
+                    local wPos=cand.water
+                    local dVec=wPos-candStand
+                    local maxD=math.max(10,line*0.82)
+                    if dVec.Magnitude>maxD then
+                        local horiz=Vector3.new(wPos.X-candStand.X,0,wPos.Z-candStand.Z)
+                        if horiz.Magnitude>0.1 then
+                            local maxH=math.max(4,math.sqrt(math.max(1,maxD*maxD-(wPos.Y-candStand.Y)^2)))
+                            local clampedXZ=Vector3.new(candStand.X,0,candStand.Z)+horiz.Unit*math.min(horiz.Magnitude,maxH)
+                            wPos=Vector3.new(clampedXZ.X,wPos.Y,clampedXZ.Z)
+                        end
+                    end
+                    if (candStand-wPos).Magnitude<=line*0.86 then
+                        stand=candStand
+                        water=wPos
+                        break
+                    end
                 end
             end
         end
@@ -18908,6 +19462,16 @@ function ML.routeExactZone(zone)
         return true,ML.liveMoveMode
     end
     local zoneTopY=zone.Position.Y+zone.Size.Y*0.5
+    if isObsZone and not stand then
+        -- For normal Obsidian Trench NEVER allow Dry Deck; for mid-lake Boss Hunts (Skolopendra/Charybdis) only allow Dry Deck strictly at interior water height (Y < -12350), NEVER cave roof!
+        if string.lower(tostring(zone.Name or ""))=="obsidian trench" then
+            return false,"No verified dry stone shore inside Obsidian Trench"
+        end
+        local wBoss,realBoss=ML.probeZoneWaterSurface(zone,zone.Position.X,zone.Position.Z)
+        if not (wBoss and realBoss and wBoss.Y<-12350 and wBoss.Y>-12380) then
+            return false,"Boss hunt water surface not inside Obsidian Trench cavern"
+        end
+    end
     if zoneTopY<85 and not ML.isMovingEventZone(zone) then
         -- Underground cavern pool: only allow Dry Deck if real native water surface is loaded AND has clear headroom (never inside terrain/ceiling!)
         local wSurf,realW=ML.probeZoneWaterSurface(zone,zone.Position.X,zone.Position.Z)
@@ -18928,12 +19492,26 @@ function ML.routeExactZone(zone)
     hubState.pendingResultAt=0
     hubState.lastZoneMove=0
     return true,why
+    end)
+    ML._routingBusy=false
+    if not okRoute then return false,tostring(r1) end
+    return r1,r2
 end
 function ML.directTeleportToWaterZone(location,liveZone)
     local zone=liveZone or ML.findZonePartDirect({}, {location},true)
     if not zone then
         local coordinate=ML.AREA_COORDS[location]
-        if coordinate then safeRequestStream(coordinate,0.5) end
+        local seed=(mobileSupport.navigation and mobileSupport.navigation.interiorSeeds and mobileSupport.navigation.interiorSeeds[location]) or nil
+        if seed then
+            safeRequestStream(seed,1.0)
+            local cS=player.Character
+            local rS=cS and cS:FindFirstChild("HumanoidRootPart")
+            if rS and (rS.Position-seed).Magnitude>180 then
+                mobileSupport.navigation.moveRoot(seed)
+            end
+        elseif coordinate then
+            safeRequestStream(coordinate,0.5)
+        end
         local deadline=os.clock()+4
         repeat
             task.wait(0.2)
@@ -18952,7 +19530,8 @@ function ML.directTeleportToWaterZone(location,liveZone)
             local locLow=string.lower(tostring(location or ""))
             if fz and locLow~="" then
                 for _,alt in ipairs(fz:GetChildren()) do
-                    if alt~=zone and alt:IsA("BasePart") and string.find(string.lower(alt.Name),locLow,1,true) then
+                    local altLow=string.lower(alt.Name)
+                    if alt~=zone and alt:IsA("BasePart") and string.find(altLow,locLow,1,true) and not string.find(altLow," - ",1,true) then
                         local altStand=ML.findRealSolidBankForZone(alt,line)
                         if altStand then zone=alt break end
                     end
@@ -18989,10 +19568,25 @@ local function mlStartBoatFishingAt(fishNames,locationNames,allowSell,state,owne
             return false,tostring(whyAcc or ("Zone locked: "..tostring(primaryLoc)))
         end
     end
-    -- Strict ordered area preparation (Lost Jungle 50% -> Gas Mask -> Olivia Toxic-Proof Raft -> Pollinated for Nectar Den!)
+    -- Strict ordered area preparation (Lost Jungle 50% -> Gas Mask -> Olivia Toxic-Proof Raft -> Pollinated for Nectar Den -> Obsidian Trench Protection!)
     if primaryLoc and type(ML.ensureAreaPrepared)=="function" then
         local prepOk,prepWhy=ML.ensureAreaPrepared(primaryLoc,activeFn,state)
         if not prepOk then return false,tostring(prepWhy or ("area preparation incomplete for "..tostring(primaryLoc))) end
+    end
+    local isObsTarget=false
+    for _,loc in ipairs(locationNames or {}) do
+        local ll=string.lower(tostring(loc or ""))
+        if ll:find("obsidian",1,true) or ll:find("skolopendra",1,true) or ll:find("charybdis",1,true) then isObsTarget=true break end
+    end
+    if not isObsTarget then
+        for _,fn in ipairs(fishNames or {}) do
+            local fl=string.lower(tostring(fn or ""))
+            if fl=="skolopendra" or fl=="veiled charybdis" then isObsTarget=true break end
+        end
+    end
+    ML._inObsidianSession=isObsTarget
+    if isObsTarget then
+        getgenv().SNHubNoObsidianDebuff=true
     end
     -- Handle Above the Clouds unlock via Auto Gliding automatically (only if Pinion's Aria / trial not yet unlocked)
     for _,loc in ipairs(locationNames or {}) do
@@ -19134,7 +19728,17 @@ local function mlStartBoatFishingAt(fishNames,locationNames,allowSell,state,owne
     if not zone and locationNames and #locationNames>0 then
         for _,loc in ipairs(locationNames) do
             local coordinate=ML.AREA_COORDS[loc]
-            if coordinate then safeRequestStream(coordinate,0.5) end
+            local seed=(mobileSupport.navigation and mobileSupport.navigation.interiorSeeds and mobileSupport.navigation.interiorSeeds[loc]) or nil
+            if seed then
+                safeRequestStream(seed,1.0)
+                local cS=player.Character
+                local rS=cS and cS:FindFirstChild("HumanoidRootPart")
+                if rS and (rS.Position-seed).Magnitude>180 then
+                    mobileSupport.navigation.moveRoot(seed)
+                end
+            elseif coordinate then
+                safeRequestStream(coordinate,0.5)
+            end
             local deadline=os.clock()+4
             repeat
                 task.wait(0.2)
@@ -19160,6 +19764,10 @@ local function mlStartBoatFishingAt(fishNames,locationNames,allowSell,state,owne
     local okR,whyR=ML.routeExactZone(zone)
     if not okR then return false,whyR end
     mlActiveSpec={Zone=zone,Name=zone.Name,Position=zone.Position,Size=zone.Size,WaterPos=ML.liveWaterTarget,LookPos=ML.liveWaterTarget,IsBank=ML.deckPart==nil and not ML.normalBoatMode,IsMoving=isMoving}
+    if (isObsTarget or ML.isInObsidianTrench()) and type(ML.maintainObsidianTrenchProtection)=="function" then
+        task.wait(0.6)
+        pcall(ML.maintainObsidianTrenchProtection,activeFn,true)
+    end
 
     -- Guarantee the equipped rod is physically held in player.Character (ready at state==3)
     if method=="Rod" then
@@ -19301,7 +19909,8 @@ local function mlInteractNpc(npcModel,preferredPhrase,activeFn)
     local pOk,pErr=true,nil
     if not existingLink or existingLink.Value~=npcModel then pOk,pErr=activatePrompt(prompt) end
     if not pOk then return false,pErr end
-    local deadline=os.clock()+30
+    local startedAt=os.clock()
+    local deadline=startedAt+16
     local clicks=0
     local submitted={}
     local function effectivelyVisible(obj)
@@ -19394,8 +20003,11 @@ local function mlInteractNpc(npcModel,preferredPhrase,activeFn)
             clicks+=1
             task.wait(0.75)
         else
-            if clicks>0 and not (player.Character and player.Character:FindFirstChild("dialoglink")) then break end
-            task.wait(0.2)
+            local hasLink=player.Character and player.Character:FindFirstChild("dialoglink")~=nil
+            if clicks>0 and not hasLink then break end
+            -- Fail fast if no dialog link or options appeared (never hang idle for 30s!)
+            if clicks==0 and ((not hasLink and os.clock()-startedAt>=4.0) or (os.clock()-startedAt>=7.0)) then break end
+            task.wait(0.18)
         end
     end
     return clicks>0,clicks>0 and ("NPC interaction succeeded ("..clicks.."x)") or "NPC dialog options did not appear"
@@ -19645,9 +20257,15 @@ function ML.describeAppraiseEntry(entry)
     return #parts>0 and table.concat(parts," ") or "Normal"
 end
 
-function ML.appraiseOnceAtNpc(candKey,itemName,activeFn)
-    local inv=mlDataCtrl and mlDataCtrl.InventoryReplicator and mlDataCtrl.InventoryReplicator.Data and mlDataCtrl.InventoryReplicator.Data.Inventory
-    if type(inv)~="table" then return false,"Inventory unavailable" end
+-- ============================================================================
+-- PERSISTENT-SESSION INSTANT APPRAISE ENGINE (RF/DialogInteract Direct!)
+-- Opens Moosewood Appraiser dialog ONCE, then loops Node 7 Choice 1 ("Can you
+-- appraise it again?") directly via RF/DialogInteract (~0.09s/roll, ZERO
+-- dialog exit/re-open, ZERO 4s typewriter wait!).
+-- ============================================================================
+ML._appraiseSessionNode=0
+function ML.closeAppraiserSession()
+    ML._appraiseSessionNode=0
     if type(getconnections)=="function" and type(getfenv)=="function" and events and events:FindFirstChild("dialogstart") then
         for _,cn in ipairs(getconnections(events.dialogstart.OnClientEvent)) do
             if cn.Function then
@@ -19656,119 +20274,173 @@ function ML.appraiseOnceAtNpc(candKey,itemName,activeFn)
             end
         end
     end
+end
+
+function ML.openAppraiserSession(activeFn)
     local appNpc=workspace:FindFirstChild("world") and workspace.world:FindFirstChild("npcs") and workspace.world.npcs:FindFirstChild("Appraiser")
     local appHrp=appNpc and (appNpc:FindFirstChild("HumanoidRootPart") or appNpc.PrimaryPart)
     local appPos=appHrp and appHrp.Position or ML.APPRAISER_POS
     local c=player.Character
     local hrp=c and c:FindFirstChild("HumanoidRootPart")
     if not (c and hrp) then return false,"Character unavailable" end
-    if (hrp.Position-appPos).Magnitude>6.5 then
-        safeRequestStream(appPos,0.45)
-        pcall(teleportTo,appPos+Vector3.new(0,1,4),appPos.Y-35)
+    local frontPos=appHrp and (appHrp.Position+appHrp.CFrame.LookVector*3.8+Vector3.new(0,0.4,0)) or (appPos+Vector3.new(-3.8,0.4,0))
+    if not appNpc or (hrp.Position-appPos).Magnitude>6.5 then
+        safeRequestStream(appPos,0.5)
+        pcall(teleportTo,frontPos,appPos.Y-35)
         task.wait(0.35)
         appNpc=workspace:FindFirstChild("world") and workspace.world:FindFirstChild("npcs") and workspace.world.npcs:FindFirstChild("Appraiser")
         appHrp=appNpc and (appNpc:FindFirstChild("HumanoidRootPart") or appNpc.PrimaryPart)
         if appHrp then
-            c:PivotTo(CFrame.new(appHrp.Position+Vector3.new(0,1,4),appHrp.Position))
+            frontPos=appHrp.Position+appHrp.CFrame.LookVector*3.8+Vector3.new(0,0.4,0)
+            c:PivotTo(CFrame.lookAt(frontPos,appHrp.Position))
             hrp.AssemblyLinearVelocity=Vector3.zero
+            hrp.AssemblyAngularVelocity=Vector3.zero
             task.wait(0.2)
         end
     end
     if not appNpc then return false,"Moosewood Appraiser NPC not loaded" end
+    -- Already in an active Appraiser dialog session? Reuse immediately (ZERO re-open!)
+    local link=c:FindFirstChild("dialoglink")
+    if link and link.Value==appNpc then
+        return true,appNpc
+    end
+    if link and link.Value~=nil and link.Value~=appNpc then
+        ML.closeAppraiserSession()
+        task.wait(0.12)
+    end
     local pr=appNpc:FindFirstChildWhichIsA("ProximityPrompt",true)
     if not pr then return false,"Appraiser prompt unavailable" end
-    local tool=ML.equipToolByName(itemName,candKey)
-    if not tool then return false,"Could not equip "..tostring(itemName).." for NPC appraisal" end
+    pcall(function()
+        local pps=game:GetService("ProximityPromptService")
+        if not pps.Enabled then pps.Enabled=true end
+    end)
+    if appHrp then
+        c:PivotTo(CFrame.lookAt(frontPos,appHrp.Position))
+        hrp.AssemblyLinearVelocity=Vector3.zero
+    end
+    local dsEv=events and events:FindFirstChild("dialogstart")
+    local opened=false
+    local dsConn=dsEv and dsEv.OnClientEvent:Connect(function(_,npcArg)
+        if npcArg==appNpc or tostring(npcArg)=="Appraiser" then opened=true end
+    end)
+    pcall(function() pr:InputHoldBegin() end)
+    task.wait((pr.HoldDuration or 0)+0.15)
+    pcall(function() pr:InputHoldEnd() end)
+    local dl=os.clock()+1.4
+    while not opened and not (c:FindFirstChild("dialoglink") and c.dialoglink.Value==appNpc) and os.clock()<dl and alive() and (not activeFn or activeFn()) do
+        task.wait(0.04)
+    end
+    if not opened and not (c:FindFirstChild("dialoglink") and c.dialoglink.Value==appNpc) then
+        local VIM=game:GetService("VirtualInputManager")
+        pcall(function() VIM:SendKeyEvent(true,Enum.KeyCode.E,false,game) end)
+        task.wait(0.2)
+        pcall(function() VIM:SendKeyEvent(false,Enum.KeyCode.E,false,game) end)
+        local dl2=os.clock()+1.4
+        while not opened and not (c:FindFirstChild("dialoglink") and c.dialoglink.Value==appNpc) and os.clock()<dl2 and alive() and (not activeFn or activeFn()) do
+            task.wait(0.04)
+        end
+    end
+    if dsConn then pcall(function() dsConn:Disconnect() end) end
+    local okLink=opened or (c:FindFirstChild("dialoglink") and c.dialoglink.Value==appNpc)
+    if not okLink then return false,"Appraiser dialog did not open" end
+    ML._appraiseSessionNode=1
+    return true,appNpc
+end
+
+function ML.appraiseOnceAtNpc(candKey,itemName,activeFn,keepSession)
+    local inv=mlDataCtrl and mlDataCtrl.InventoryReplicator and mlDataCtrl.InventoryReplicator.Data and mlDataCtrl.InventoryReplicator.Data.Inventory
+    if type(inv)~="table" then return false,"Inventory unavailable" end
+    local dlgRF=net:FindFirstChild("RF/DialogInteract")
+    if not dlgRF then return false,"RF/DialogInteract unavailable" end
+
+    -- Ensure target fish is held in hand right before invoking
+    local curEq=mlInvCtrl and mlInvCtrl.EquippedItemId and tostring(mlInvCtrl.EquippedItemId) or nil
+    if curEq~=tostring(candKey) or not (player.Character and player.Character:FindFirstChild(itemName)) then
+        local tool=ML.equipToolByName(itemName,candKey)
+        if not tool then return false,"Could not equip "..tostring(itemName).." for NPC appraisal" end
+    end
+
+    local okOpen,appNpcOrErr=ML.openAppraiserSession(activeFn)
+    if not okOpen then return false,tostring(appNpcOrErr) end
 
     local prevKey=tostring(mlInvCtrl and mlInvCtrl.EquippedItemId or candKey)
-    local prevWeight=inv[prevKey] and inv[prevKey].sub and inv[prevKey].sub.Weight
-    local function readDialogOptions(waitSec)
-        local dl=os.clock()+(waitSec or 3.8)
-        local opts={}
-        repeat
-            if activeFn and not activeFn() then return opts end
-            local og=player.PlayerGui:FindFirstChild("options")
-            local sz=og and og:FindFirstChild("safezone")
-            opts={}
-            if sz then
-                for _,ch in ipairs(sz:GetChildren()) do
-                    if ch:IsA("GuiObject") and ch.Name:find("option",1,true) and ch.Visible then
-                        local tl=ch:FindFirstChild("text") or ch:FindFirstChildWhichIsA("TextLabel")
-                        local btn=ch:FindFirstChild("button") or ch:FindFirstChildWhichIsA("GuiButton",true)
-                        if btn then
-                            table.insert(opts,{name=ch.Name,text=string.lower((tl and tl.Text or ""):gsub("<[^>]+>","")),btn=btn})
-                        end
-                    end
+    local prevSub=inv[prevKey] and inv[prevKey].sub or {}
+    local prevWeight=prevSub.Weight
+    local prevMut=prevSub.Mutation
+    local prevShiny=prevSub.Shiny
+    local prevSpark=prevSub.Sparkling
+
+    -- Instant Remote Appraisal inside persistent dialog session!
+    -- Node 1 Choice 1 ("Can you appraise this fish?") -> Node 3 Choice 1 ("Yes!") -> Node 7 Choice 1 ("Can you appraise it again?")
+    local function doDirectRoll()
+        if ML._appraiseSessionNode==7 then
+            local ok7,r7=pcall(function() return dlgRF:InvokeServer(7,1) end)
+            if ok7 and r7~=nil and r7~=false and r7~="nofish" then
+                if r7=="preappraise" or r7==3 then
+                    pcall(function() return dlgRF:InvokeServer(3,1) end)
                 end
+                ML._appraiseSessionNode=7
+                return true
             end
-            if #opts>0 then break end
-            task.wait(0.1)
-        until os.clock()>=dl or not alive()
-        table.sort(opts,function(a,b) return a.name<b.name end)
-        return opts
-    end
-    local function fireOption(btn)
-        if type(firesignal)=="function" then
-            pcall(firesignal,btn.MouseButton1Click)
-            pcall(firesignal,btn.Activated)
-        else
-            pcall(activateGuiButton,btn)
         end
-    end
-
-    pcall(function() pr:InputHoldBegin() end)
-    task.wait((pr.HoldDuration or 0)+0.12)
-    pcall(function() pr:InputHoldEnd() end)
-    if type(fireproximityprompt)=="function" then pcall(fireproximityprompt,pr) end
-
-    local o1=readDialogOptions(4.0)
-    if #o1==0 then return false,"Appraiser dialog options did not appear" end
-    local pick1=nil
-    for _,o in ipairs(o1) do
-        if o.text:find("apprais",1,true) or o.text:find("nilai",1,true) or o.text:find("taksir",1,true) or o.text:find("this fish",1,true) or o.text:find("ikan ini",1,true) then
-            pick1=o break
+        local ok1,r1=pcall(function() return dlgRF:InvokeServer(1,1) end)
+        if ok1 and (r1=="preappraise" or r1==3 or r1==true) then
+            local ok3,r3=pcall(function() return dlgRF:InvokeServer(3,1) end)
+            if ok3 and r3~=nil and r3~=false then
+                ML._appraiseSessionNode=7
+                return true
+            end
         end
-    end
-    pick1=pick1 or o1[1]
-    fireOption(pick1.btn)
-    task.wait(0.95)
-
-    local o2=readDialogOptions(3.5)
-    local pick2=nil
-    for _,o in ipairs(o2) do
-        if o.text:find("yes",1,true) or o.text:find("ya",1,true) or o.text:find("sure",1,true) or o.text:find("ok",1,true) then
-            pick2=o break
-        end
-    end
-    if not pick2 and o2[1] and not (o2[1].text:find("no",1,true) or o2[1].text:find("tidak",1,true) or o2[1].text:find("nevermind",1,true)) then
-        pick2=o2[1]
-    end
-    if pick2 then
-        fireOption(pick2.btn)
+        return false
     end
 
-    local dlAfter=os.clock()+2.6
-    local newKey=prevKey
-    repeat
+    local invoked=doDirectRoll()
+    if not invoked then
+        -- Session expired or closed by server: re-open cleanly ONCE and retry immediately
+        ML.closeAppraiserSession()
         task.wait(0.1)
+        ML.equipToolByName(itemName,candKey)
+        local okRe,errRe=ML.openAppraiserSession(activeFn)
+        if not okRe then return false,tostring(errRe) end
+        invoked=doDirectRoll()
+        if not invoked then return false,"Direct Appraiser invoke rejected by server" end
+    end
+
+    -- Wait rapidly (30ms polling!) for inventory replication of the appraised fish
+    local dlAfter=os.clock()+1.6
+    local newKey=prevKey
+    local confirmed=false
+    repeat
+        task.wait(0.03)
         local curId=mlInvCtrl and mlInvCtrl.EquippedItemId and tostring(mlInvCtrl.EquippedItemId) or nil
         if curId and curId~=prevKey and inv[curId] and tostring(inv[curId].name)==itemName then
             newKey=curId
+            confirmed=true
             break
         end
         if inv[prevKey]==nil then
-            if curId and inv[curId] then newKey=curId break end
+            if curId and inv[curId] and tostring(inv[curId].name)==itemName then
+                newKey=curId confirmed=true break
+            end
             for k,e in pairs(inv) do
                 if type(e)=="table" and tostring(e.name)==itemName and e.sub and e.sub.Appraised==true and e.sub.Favourited~=true then
-                    newKey=k break
+                    newKey=k confirmed=true break
                 end
             end
-            if newKey~=prevKey then break end
-        elseif inv[prevKey].sub and inv[prevKey].sub.Weight~=prevWeight then
-            break
+            if confirmed then break end
+        else
+            local ns=inv[prevKey].sub or {}
+            if ns.Weight~=prevWeight or ns.Mutation~=prevMut or ns.Shiny~=prevShiny or ns.Sparkling~=prevSpark or (ns.Appraised==true and prevSub.Appraised~=true) then
+                confirmed=true
+                break
+            end
         end
     until os.clock()>=dlAfter or not alive() or (activeFn and not activeFn())
-    if newKey==prevKey and inv[prevKey] and inv[prevKey].sub and inv[prevKey].sub.Weight==prevWeight and not inv[prevKey].sub.Appraised then
+
+    if keepSession==false then
+        ML.closeAppraiserSession()
+    end
+    if not confirmed then
         return false,"Appraiser did not confirm appraisal change"
     end
     return true,newKey,inv[newKey]
@@ -19838,10 +20510,13 @@ function ML.appraiseForRod(itemName,targetMut,activeFn,state,reqOpts)
     end
 
     local rolls=0
-    local maxRolls=req.maxRolls or (needCombo and 450 or 180)
+    local startedAt=os.clock()
+    local maxRolls=req.maxRolls or (needCombo and 450 or 220)
     local consecutiveFails=0
+    local finalOk,finalMsg=false,"Target ["..reqLabel.."] not rolled within "..maxRolls.." tries (will retry next pass)"
+
     while activeFn() and alive() and rolls<maxRolls do
-        if mlCoins()<600 then return false,"Insufficient C$ to appraise "..itemName end
+        if mlCoins()<600 then finalOk,finalMsg=false,"Insufficient C$ to appraise "..itemName break end
         if not inv[candKey] then
             local curId=mlInvCtrl and mlInvCtrl.EquippedItemId and tostring(mlInvCtrl.EquippedItemId) or nil
             if curId and inv[curId] and tostring(inv[curId].name)==itemName then
@@ -19858,11 +20533,13 @@ function ML.appraiseForRod(itemName,targetMut,activeFn,state,reqOpts)
 
         if ML.entryMatchesAppraiseReq(curEntry,req) then
             if favRE then pcall(function() favRE:FireServer(candKey,true) end) end
-            SN:Notify({Title="Masterline Appraiser Hit!",Content="Obtained "..curDesc.." "..itemName.." in "..rolls.." roll(s)!",Duration=6})
-            return true,"Appraised "..curDesc.." "..itemName
+            SN:Notify({Title="Masterline Instant Appraiser Hit!",Content="Obtained "..curDesc.." "..itemName.." in "..rolls.." roll(s)!",Duration=6})
+            finalOk,finalMsg=true,"Appraised "..curDesc.." "..itemName
+            break
         end
 
         if curMut~="" and curMut~="Normal" then
+            local savedIncidental=false
             for mKey,rodList in pairs(ML.getMissingRodMutations(itemName)) do
                 if mlNormMut(curMut)==mlNormMut(mKey) and (not needCombo or (not req.mut or mlNormMut(mKey)~=mlNormMut(req.mut))) then
                     if favRE then pcall(function() favRE:FireServer(candKey,true) end) end
@@ -19872,27 +20549,34 @@ function ML.appraiseForRod(itemName,targetMut,activeFn,state,reqOpts)
                     if nextSpare and nextSpare~=candKey then
                         candKey=nextSpare
                         ML.equipToolByName(itemName,candKey)
+                        savedIncidental=true
                         break
                     end
-                    return true,"Appraised "..curDesc.." "..itemName.." (for "..rTxt..")"
+                    finalOk,finalMsg=true,"Appraised "..curDesc.." "..itemName.." (for "..rTxt..")"
+                    savedIncidental=true
+                    break
                 end
             end
+            if finalOk then break end
+            if savedIncidental then continue end
         end
 
         rolls+=1
-        mlStatus:SetText(string.format("Masterline [Appraise %s]: roll %d/%d · target [%s] · now [%s]",itemName,rolls,maxRolls,reqLabel,curDesc))
-        mlUpdateWork("Stage 2 · Smart Appraiser","Appraising: "..itemName,string.format("Target: %s | Now: %s | Roll %d/%d",reqLabel,curDesc,rolls,maxRolls),(useAnywhere and "Appraise Anywhere" or "Moosewood Appraiser NPC").." · Auto-tracking new key")
+        local rps=rolls/math.max(0.5,os.clock()-startedAt)
+        mlStatus:SetText(string.format("Masterline [Instant Appraise %s]: roll %d/%d (%.1f/s) · target [%s] · now [%s]",itemName,rolls,maxRolls,rps,reqLabel,curDesc))
+        mlUpdateWork("Stage 2 · Instant Appraiser","Instant Appraising: "..itemName,string.format("Target: %s | Now: %s | Roll %d/%d (%.1f/s)",reqLabel,curDesc,rolls,maxRolls,rps),(useAnywhere and "Appraise Anywhere (Instant)" or "Moosewood Appraiser (Persistent Session · Zero Exit)"))
 
         if useAnywhere then
             local prevKey=candKey
-            ML.equipToolByName(itemName,candKey)
+            local curIdPre=mlInvCtrl and mlInvCtrl.EquippedItemId and tostring(mlInvCtrl.EquippedItemId) or nil
+            if curIdPre~=candKey then ML.equipToolByName(itemName,candKey) end
             local okF=pcall(function() return appFireRF:InvokeServer() end)
             if not okF then
                 useAnywhere=false
             else
-                local dl=os.clock()+2.0
+                local dl=os.clock()+1.5
                 repeat
-                    task.wait(0.1)
+                    task.wait(0.03)
                     local curId=mlInvCtrl and mlInvCtrl.EquippedItemId and tostring(mlInvCtrl.EquippedItemId) or nil
                     if curId and curId~=prevKey and inv[curId] and tostring(inv[curId].name)==itemName then
                         candKey=curId break
@@ -19904,21 +20588,24 @@ function ML.appraiseForRod(itemName,targetMut,activeFn,state,reqOpts)
                 end
             end
         else
-            local okN,newKeyOrErr=ML.appraiseOnceAtNpc(candKey,itemName,activeFn)
+            local okN,newKeyOrErr=ML.appraiseOnceAtNpc(candKey,itemName,activeFn,true)
             if okN and type(newKeyOrErr)=="string" then
                 candKey=newKeyOrErr
                 consecutiveFails=0
-                task.wait(0.25)
+                task.wait(0.03)
             else
                 consecutiveFails+=1
                 if consecutiveFails>=4 then
-                    return false,"Moosewood Appraiser failed: "..tostring(newKeyOrErr)
+                    finalOk,finalMsg=false,"Moosewood Instant Appraiser failed: "..tostring(newKeyOrErr)
+                    break
                 end
-                task.wait(0.6)
+                task.wait(0.25)
             end
         end
     end
-    return false,"Target ["..reqLabel.."] not rolled within "..maxRolls.." tries (will retry next pass)"
+    -- Close persistent dialog cleanly ONCE at the very end!
+    ML.closeAppraiserSession()
+    return finalOk,finalMsg
 end
 
 function ML.ownsToxicRaft()
@@ -20881,6 +21568,7 @@ function ML.unlockAllPlacesFirst(activeFn,state)
     local rep=ML.scanLockedPlaces()
     if rep.lockedCount==0 then return false,"All gated places unlocked ✓" end
     local now=os.clock()
+    local triedBlocked=0
     for _,p in ipairs(rep.locked) do
         if not (activeFn() and alive()) then return false,"stopped" end
         if p.canAutoUnlock and (ML.placeSkipUntil[p.key] or 0)<=now and (ML.skipUntilMap["place:"..p.key] or 0)<=now then
@@ -20909,13 +21597,18 @@ function ML.unlockAllPlacesFirst(activeFn,state)
                 SN:Notify({Title="Place Unlocked!",Content=p.name.." is now unlocked ("..postRep.unlockedCount.."/"..postRep.total..")!",Duration=5})
                 return true,"Unlocked "..p.name
             elseif okCall and okRes==true then
-                -- Progressed multi-step unlock; short cooldown so other quick unlocks also run
-                ML.placeSkipUntil[p.key]=os.clock()+90
-                return true,"Progressed unlock for "..p.name..": "..tostring(whyRes or "")
+                -- Progressed multi-step unlock; 6-min cooldown so Masterline immediately proceeds to Rod Journal & Bestiary too!
+                ML.placeSkipUntil[p.key]=os.clock()+360
+                return false,"Progressed unlock for "..p.name..": "..tostring(whyRes or "")
             else
-                -- Back off so blocked/event-gated places never stall remaining unlockable places or Rod Journal!
-                ML.placeSkipUntil[p.key]=os.clock()+420
+                -- Back off 15 minutes so blocked/unstreamed/event-gated places NEVER trap Masterline in Stage 1A!
+                ML.placeSkipUntil[p.key]=os.clock()+900
                 mlStatus:SetText("Masterline [Place Skip · "..p.name.."]: "..tostring(whyRes or "waiting on prerequisite"))
+                triedBlocked+=1
+                if triedBlocked>=2 then
+                    -- Yield straight into Rods / Bestiary instead of cycling every blocked place at once!
+                    return false,"Deferred blocked places; continuing Rods & Bestiary"
+                end
             end
         end
     end
@@ -21724,25 +22417,30 @@ function ML.ensureIslandUnlocked(locName,activeFn,state)
     -- 5. Ancient Archives (4 Fragments + Eclipse -> place on ArchivesPillar!)
     if low:find("ancient archives",1,true) then
         local archOpen=ML.readLegacyPath("GatesOpened.AncientArchives")==true or ML.readLegacyPath("Cache.AncientArchives")==true
-        if not archOpen then
-            if mlCountItem("Solar Fragment")<=0 then pcall(ML.collectSolarFragment,activeFn,state) end
-            local pillarRE=net:FindFirstChild("RE/UpdateArchivesPillarState")
-            for _,p in ipairs(CollectionService:GetTagged("ArchivesPillar")) do
-                local reqItem=p:GetAttribute("RequiredItem")
-                if type(reqItem)=="string" and mlCountItem(reqItem)>0 then
-                    local pos=p:IsA("Model") and p:GetPivot().Position or (p:IsA("BasePart") and p.Position)
-                    if pos then
-                        pcall(teleportTo,pos+Vector3.new(0,3,0),pos.Y-25)
-                        ML.equipToolByName(reqItem)
-                        task.wait(0.25)
-                        if pillarRE then pcall(function() pillarRE:FireServer(p.Name) end) end
-                        local pr=p:FindFirstChildWhichIsA("ProximityPrompt",true)
-                        if pr then pcall(activatePrompt,pr) end
-                    end
+        if archOpen then return true,"Ancient Archives already unlocked" end
+        local actedArch=false
+        if mlCountItem("Solar Fragment")<=0 then
+            local gotS=pcall(ML.collectSolarFragment,activeFn,state)
+            if gotS and mlCountItem("Solar Fragment")>0 then actedArch=true end
+        end
+        local pillarRE=net:FindFirstChild("RE/UpdateArchivesPillarState")
+        for _,p in ipairs(CollectionService:GetTagged("ArchivesPillar")) do
+            local reqItem=p:GetAttribute("RequiredItem")
+            if type(reqItem)=="string" and mlCountItem(reqItem)>0 then
+                local pos=p:IsA("Model") and p:GetPivot().Position or (p:IsA("BasePart") and p.Position)
+                if pos then
+                    pcall(teleportTo,pos+Vector3.new(0,3,0),pos.Y-25)
+                    ML.equipToolByName(reqItem)
+                    task.wait(0.25)
+                    if pillarRE then pcall(function() pillarRE:FireServer(p.Name) end) end
+                    local pr=p:FindFirstChildWhichIsA("ProximityPrompt",true)
+                    if pr then pcall(activatePrompt,pr) end
+                    actedArch=true
                 end
             end
         end
-        return true,"Ancient Archives ready"
+        local nowArch=ML.readLegacyPath("GatesOpened.AncientArchives")==true or ML.readLegacyPath("Cache.AncientArchives")==true
+        return nowArch or actedArch,nowArch and "Ancient Archives unlocked ✓" or "Ancient Archives still requires remaining fragments/pillars"
     end
     -- 6. Atlantis & 4 Trials (Full Autonomous Solver: Bribe -> 5 Forsaken Levers -> TNT -> Heart of Zeus -> Trials & Kraken Clocks)
     if low:find("atlantis",1,true) or low:find("zeus trial",1,true) or low:find("zeus pool",1,true) or low:find("sunken depths",1,true) or low:find("ethereal abyss",1,true) or low:find("poseidon temple",1,true) or low:find("poseidon pool",1,true) or low:find("kraken lair",1,true) or low:find("kraken pool",1,true) then
@@ -21771,22 +22469,25 @@ function ML.ensureIslandUnlocked(locName,activeFn,state)
         },activeFn,state)
         if ML.readPdrPath("Tidefall.Entry.UnlockedAbyssalTonic")~=true and questShared and questCatalog and questCatalog["LostDiver"] and questShared:GetState(player,"LostDiver")~=4 then
             mlStatus:SetText("Masterline [Unlock Tidefall]: completing Deep Diver (LostDiver) quest for Abyssal Tonic...")
-            pcall(mlRunQuestRod,{name="Tidefall Access",plan={"LostDiver"},level=0},activeFn,state)
+            local okL,resL,whyL=pcall(mlRunQuestRod,{name="Tidefall Access",plan={"LostDiver"},level=0},activeFn,state)
+            if not (okL and resL) then return false,"Tidefall LostDiver quest incomplete: "..tostring(whyL or resL) end
         end
         if ML.readPdrPath("Tidefall.Entry.UnlockedAbyssalTonic")==true then
             ML.ensureGearOwnedAndEquipped({{name="Abyssal Tonic",mode="Tonic",consumable=true,optional=true}},activeFn,state)
+            return true,"Tidefall ready"
         end
-        return true,"Tidefall ready"
+        return false,"Tidefall Abyssal Tonic still locked"
     end
     -- 9. Luminescent Cavern & Crimson Cavern (Foggy Night + CrimsonGuard1Quest!)
     if low:find("crimson cavern",1,true) then
         if ML.readPdrPath("LuminescentCavern.KeystoneData.CrimsonCavernUnlocked")~=true then
             mlStatus:SetText("Masterline [Unlock Crimson Cavern]: completing Crimson Guard quest...")
             if questShared and questCatalog and questCatalog["CrimsonGuard1Quest"] and questShared:GetState(player,"CrimsonGuard1Quest")~=4 then
-                pcall(mlRunQuestRod,{name="Crimson Cavern Gate",plan={"CrimsonGuard1Quest"},level=0},activeFn,state)
+                local okC,resC,whyC=pcall(mlRunQuestRod,{name="Crimson Cavern Gate",plan={"CrimsonGuard1Quest"},level=0},activeFn,state)
+                if not (okC and resC) then return false,"Crimson Guard quest incomplete: "..tostring(whyC or resC) end
             end
         end
-        return true,"Crimson Cavern ready"
+        return ML.readPdrPath("LuminescentCavern.KeystoneData.CrimsonCavernUnlocked")==true,"Crimson Cavern check complete"
     end
     if low:find("luminescent cavern",1,true) then
         if ML.readPdrPath("TerrapinExpansion.HasUnlockedInitialHiddenArea")~=true then
@@ -21818,13 +22519,23 @@ function ML.ensureIslandUnlocked(locName,activeFn,state)
         end
         return true,"Cultist Lair ready"
     end
-    -- 11. Scoria Reach (Scoria Armor + ScoriaGuard-1)
+    -- 11. Scoria Reach (Scoria Armor + ScoriaGuard-1 — NEVER fake return true when NPC/quest fails!)
     if low:find("scoria",1,true) then
         ML.ensureGearOwnedAndEquipped({{name="Scoria Armor",mode="Heat",optional=true}},activeFn,state)
         if questShared and questCatalog and questCatalog["ScoriaGuard-1"] and questShared:GetState(player,"ScoriaGuard-1")~=4 then
-            pcall(mlRunQuestRod,{name="Scoria Sub-Area",plan={"ScoriaGuard-1"},level=0},activeFn,state)
+            local scPos=ML.AREA_COORDS["Scoria Reach"]
+            if scPos then
+                safeRequestStream(scPos,0.6)
+                pcall(teleportTo,scPos+Vector3.new(0,3,0),scPos.Y-45)
+                task.wait(0.5)
+            end
+            local okS,resS,whyS=pcall(mlRunQuestRod,{name="Scoria Sub-Area",plan={"ScoriaGuard-1"},level=0},activeFn,state)
+            if not (okS and resS) then
+                return false,"ScoriaGuard-1 incomplete: "..tostring(whyS or resS)
+            end
         end
-        return true,"Scoria Reach ready"
+        local isDone=(not (questShared and questCatalog and questCatalog["ScoriaGuard-1"])) or questShared:GetState(player,"ScoriaGuard-1")==4
+        return isDone,isDone and "Scoria Reach unlocked ✓" or "ScoriaGuard-1 still in progress"
     end
     -- 12. Northern Expedition (Winter Cloak + BEST Advanced Oxygen Tank 20x!)
     if low:find("northern",1,true) or low:find("overgrowth",1,true) or low:find("frigid",1,true) or low:find("cryogenic",1,true) or low:find("glacial",1,true) or low:find("frozen furnace",1,true) then
@@ -21849,10 +22560,12 @@ function ML.ensureIslandUnlocked(locName,activeFn,state)
     end
     -- 14. Drylands / Sunken Reservoir
     if low:find("drylands",1,true) or low:find("sunken reservoir",1,true) then
-        if questShared and questCatalog and questCatalog["Drylands1_MagCore"] and questShared:GetState(player,"Drylands1_MagCore")==1 then
-            pcall(mlRunQuestRod,{name="Drylands Unlock",plan={"Drylands1_MagCore"},level=0},activeFn,state)
+        if questShared and questCatalog and questCatalog["Drylands1_MagCore"] and questShared:GetState(player,"Drylands1_MagCore")~=4 then
+            local okD,resD,whyD=pcall(mlRunQuestRod,{name="Drylands Unlock",plan={"Drylands1_MagCore"},level=0},activeFn,state)
+            if not (okD and resD) then return false,"Drylands quest incomplete: "..tostring(whyD or resD) end
         end
-        return true,"Drylands ready"
+        local dDone=(not (questShared and questCatalog and questCatalog["Drylands1_MagCore"])) or questShared:GetState(player,"Drylands1_MagCore")==4
+        return dDone,dDone and "Drylands ready ✓" or "Drylands quest still in progress"
     end
     -- 15. Cursed Isle (Night + Foggy via Sundial + Smokescreen Totem!)
     if low:find("cursed isle",1,true) then
@@ -21926,6 +22639,10 @@ function ML.ensureAreaPrepared(locName,activeFn,state)
 
     if not needsGasMask then
         getgenv().SNHubForceBoatName=nil
+        if low:find("obsidian",1,true) or low:find("skolopendra",1,true) or low:find("charybdis",1,true) then
+            getgenv().SNHubNoObsidianDebuff=true
+            return true,"Obsidian Trench Debuff Protection Armed ✓"
+        end
         return true,"Surface/area ready ✓"
     end
 
@@ -22458,8 +23175,167 @@ ML.STATIC_NON_HUNT_POOLS={
     ["living garden"]=true,["nectar den"]=true,["crimson cavern"]=true,["luminescent cavern"]=true,
     ["cultist lair"]=true,["oscar's locker"]=true,["desolate deep"]=true,["vertigo"]=true,
     ["roslit volcano"]=true,["northern summit"]=true,["overgrowth caves"]=true,["frigid cavern"]=true,
-    ["cryogenic canal"]=true,["glacial grotto"]=true,["tidefall"]=true,["scoria reach"]=true,
+    ["cryogenic canal"]=true,["glacial grotto"]=true,["tidefall"]=true,["scoria reach"]=true,["obsidian trench"]=true,
 }
+
+-- ============================================================================
+-- OBSIDIAN TRENCH DEBUFF PROTECTION ENGINE (SERVER CRYSTAL ABSORB + CLIENT RESTORE)
+-- TrenchSuppression starts at -90% (Mult=0.10) to all 18 rod stats in Obsidian Trench.
+-- Absorbing 4 glowing ObsidianCrystals (0.00s instant prompt) reduces server debuff
+-- from -90% down to -5% (Mult=0.955) and resets the 30s timer! Refreshing 1 crystal
+-- every ~21s between casts keeps server debuff minimized permanently, while
+-- applyReelModifiers restores the remaining stat delta + guards Veiled Charybdis danger!
+-- ============================================================================
+ML._obsStatusCache={at=0,has=false,red=0,mult=1,rem=0}
+ML._obsAbsorbBusy=false
+ML._obsTotalAbsorbed=0
+ML._obsLastAbsorbAt=0
+
+function ML.isInObsidianTrench()
+    local c=player.Character
+    local hrp=c and c:FindFirstChild("HumanoidRootPart")
+    local zObj=c and c:FindFirstChild("zone")
+    local zNm=zObj and zObj.Value and tostring(zObj.Value.Name) or ""
+    if string.lower(zNm):find("obsidian trench",1,true) then return true end
+    if hrp and hrp.Position.Y<-11800 and (hrp.Position-Vector3.new(-1658,-12360,55)).Magnitude<1300 then
+        return true
+    end
+    return false
+end
+
+function ML.getTrenchSuppressionState(forceRefresh)
+    local now=os.clock()
+    if not forceRefresh and now-(ML._obsStatusCache.at or 0)<0.22 then
+        local ch=ML._obsStatusCache
+        return ch.has,ch.red,ch.mult,ch.rem
+    end
+    local has,red,mult,rem=false,0,1,0
+    pcall(function()
+        local secMod=RS:FindFirstChild("client") and RS.client:FindFirstChild("legacyControllers") and RS.client.legacyControllers:FindFirstChild("StatusEffectsController")
+        local sec=secMod and require(secMod)
+        if sec and type(sec.GetAllStatuses)=="function" then
+            for _,st in ipairs(sec:GetAllStatuses()) do
+                if type(st)=="table" and st.Id=="TrenchSuppression" then
+                    has=true
+                    red=tonumber(st.Data and st.Data.Reduction) or 90
+                    mult=tonumber(st.Data and st.Data.Mult) or math.max(0.1,1-(red/100))
+                    rem=st.EndTime and math.max(0,st.EndTime-workspace:GetServerTimeNow()) or 0
+                    break
+                end
+            end
+        end
+    end)
+    ML._obsStatusCache={at=now,has=has,red=red,mult=mult,rem=rem}
+    return has,red,mult,rem
+end
+getgenv().SNHubGetTrenchSuppression=ML.getTrenchSuppressionState
+
+function ML.absorbObsidianCrystals(activeFn,forceNow)
+    if ML._obsAbsorbBusy or ML._routingBusy or hubState.activityLock then return false,"busy routing/absorbing" end
+    if not alive() or (activeFn and not activeFn()) then return false,"stopped" end
+    if not ML.isInObsidianTrench() then return false,"not in Obsidian Trench" end
+    -- Never interrupt an active reel minigame or pre-reel catch!
+    if reelController and reelController.ActiveReel and reelController.ActiveReel.active then
+        return false,"waiting for reel to finish"
+    end
+    local curRod=rod()
+    local curSt=curRod and curRod:FindFirstChild("values") and curRod.values:FindFirstChild("state") and curRod.values.state.Value or 0
+    if curSt>=7 and not forceNow then
+        return false,"waiting for bite/reel"
+    end
+    local has,red,mult,rem=ML.getTrenchSuppressionState(true)
+    if not forceNow and (not has or ((red or 0)<=5 and (rem or 0)>9.5)) then
+        return true,string.format("Protected (-%d%% · %.0fs)",math.floor(red or 0),rem or 0)
+    end
+    if not forceNow and os.clock()-(ML._obsLastAbsorbAt or 0)<1.8 and (red or 0)<=5 then
+        return true,"cooldown"
+    end
+    local c=player.Character
+    local hrp=c and c:FindFirstChild("HumanoidRootPart")
+    local hum=c and c:FindFirstChildOfClass("Humanoid")
+    if not (c and hrp) then return false,"character unavailable" end
+
+    ML._obsAbsorbBusy=true
+    local prevLock=hubState.activityLock
+    hubState.activityLock=true
+    -- Always anchor restore point to verified flat dry stone shore inside the cavern (never mid-air / tilted / cave roof!)
+    local restoreStand=(ML.liveStandPos and ML.liveStandPos.Y<-12330 and ML.liveStandPos.Y>-12370) and ML.liveStandPos or hrp.Position
+    if restoreStand.Y>-12310 then restoreStand=Vector3.new(-1676.9,-12361.8,-52.1) end
+    local restoreLook=(ML.liveWaterTarget and ML.liveWaterTarget.Y<-12340) and ML.liveWaterTarget or Vector3.new(-1677.3,-12368.1,-42.0)
+    local flatLook=Vector3.new(restoreLook.X,restoreStand.Y,restoreLook.Z)
+    local savedCF=(flatLook-restoreStand).Magnitude>0.5 and CFrame.lookAt(restoreStand,flatLook) or CFrame.new(restoreStand)
+    local absorbed=0
+    local okRun,errRun=pcall(function()
+        -- Collect currently glowing FLOOR-LEVEL ObsidianCrystal prompts inside the cavern (Y in [-12375..-12300]) sorted closest-first!
+        local cands={}
+        for _,m in ipairs(CollectionService:GetTagged("ObsidianCrystal")) do
+            if m:IsDescendantOf(workspace) then
+                local pr=m:FindFirstChildWhichIsA("ProximityPrompt",true)
+                if pr and pr.Enabled then
+                    local pos=m:IsA("Model") and m:GetPivot().Position or (m:IsA("BasePart") and m.Position)
+                    if pos and pos.Y<-12300 and pos.Y>-12375 then
+                        table.insert(cands,{model=m,prompt=pr,pos=pos,dist=(pos-savedCF.Position).Magnitude})
+                    end
+                end
+            end
+        end
+        table.sort(cands,function(a,b) return a.dist<b.dist end)
+        local maxTry=((red or 90)<=5) and 2 or 5
+        for i=1,math.min(#cands,maxTry) do
+            if not alive() or (activeFn and not activeFn()) then break end
+            local item=cands[i]
+            if item.prompt and item.prompt.Parent and item.prompt.Enabled then
+                local standPt=item.pos+Vector3.new(0,2.4,3.2)
+                c:PivotTo(CFrame.lookAt(standPt,item.pos))
+                hrp.AssemblyLinearVelocity=Vector3.zero
+                hrp.AssemblyAngularVelocity=Vector3.zero
+                task.wait(0.11)
+                if type(fireproximityprompt)=="function" then
+                    pcall(fireproximityprompt,item.prompt)
+                end
+                if item.prompt.Enabled then
+                    pcall(function() item.prompt:InputHoldBegin() end)
+                    task.wait(math.max(0.05,(item.prompt.HoldDuration or 0)+0.05))
+                    pcall(function() item.prompt:InputHoldEnd() end)
+                end
+                task.wait(0.24)
+                if not item.prompt.Enabled then
+                    absorbed+=1
+                    ML._obsTotalAbsorbed=(ML._obsTotalAbsorbed or 0)+1
+                end
+                local hNow,rNow,mNow,remNow=ML.getTrenchSuppressionState(true)
+                has,red,mult,rem=hNow,rNow,mNow,remNow
+                if (not hNow) or ((rNow or 0)<=5 and (remNow or 0)>=22) then
+                    break
+                end
+            end
+        end
+    end)
+    -- Restore exact verified flat fishing shore immediately with grounded Running state!
+    if c and hrp and savedCF then
+        c:PivotTo(savedCF)
+        hrp.AssemblyLinearVelocity=Vector3.zero
+        hrp.AssemblyAngularVelocity=Vector3.zero
+        if hum then pcall(function() hum:ChangeState(Enum.HumanoidStateType.Running) end) end
+    end
+    hubState.activityLock=prevLock
+    ML._obsLastAbsorbAt=os.clock()
+    ML._obsAbsorbBusy=false
+    if not okRun then return false,tostring(errRun) end
+    local hEnd,rEnd,mEnd,remEnd=ML.getTrenchSuppressionState(true)
+    return true,string.format("Absorbed %d crystal(s) -> Debuff -%d%% (Mult %.2fx · %.0fs)",absorbed,math.floor(rEnd or 0),tonumber(mEnd) or 1,tonumber(remEnd) or 0)
+end
+
+function ML.maintainObsidianTrenchProtection(activeFn,forceNow)
+    if ML._routingBusy or hubState.activityLock then return false end
+    if not ML.isInObsidianTrench() then return false end
+    getgenv().SNHubNoObsidianDebuff=true
+    local has,red,_,rem=ML.getTrenchSuppressionState(false)
+    if forceNow or (has and ((red or 0)>5 or (rem or 0)<=9.5)) then
+        return ML.absorbObsidianCrystals(activeFn,forceNow)
+    end
+    return true
+end
 
 function ML.findNeededLiveHunt(state)
     if not ML.liveHunts or not state then return nil end
@@ -22486,7 +23362,7 @@ function ML.findNeededLiveHunt(state)
     for k,v in pairs(ML.huntNames or {}) do
         table.insert(huntList,{key=string.lower(tostring(k)),label=tostring(v),low=string.lower(tostring(v))})
     end
-    for _,fb in ipairs({"Megalodon","Kraken","Scylla","Orca","Whale","Mossjaw","Colossal Blue Dragon","Colossal Ancient Dragon","Colossal Ethereal Dragon","Wyvern","Frostwyrm","Rotbloom","Flower Guardian","Leviathan","Pliosaur","Goldwraith","Omnithal","Reef Titan","Great White Shark","Whale Shark","Great Hammerhead Shark","Strange Whirlpool"}) do
+    for _,fb in ipairs({"Megalodon","Kraken","Scylla","Orca","Whale","Mossjaw","Colossal Blue Dragon","Colossal Ancient Dragon","Colossal Ethereal Dragon","Wyvern","Frostwyrm","Rotbloom","Flower Guardian","Leviathan","Pliosaur","Goldwraith","Omnithal","Reef Titan","Great White Shark","Whale Shark","Great Hammerhead Shark","Strange Whirlpool","Skolopendra","Charybdis","Veiled Charybdis"}) do
         table.insert(huntList,{key=string.lower(fb),label=fb,low=string.lower(fb)})
     end
 
@@ -22525,6 +23401,16 @@ function ML.findNeededLiveHunt(state)
                         matchedReason="Fish: Isonade (Strange Whirlpool)"
                         matchedLabel="Isonade"
                         matchedFish="Isonade"
+                        break
+                    elseif (h.low=="charybdis" or h.low=="veiled charybdis") and neededFish["veiled charybdis"] then
+                        matchedReason="Fish: Veiled Charybdis (Obsidian Trench Hunt)"
+                        matchedLabel="Veiled Charybdis"
+                        matchedFish="Veiled Charybdis"
+                        break
+                    elseif h.low=="skolopendra" and neededFish["skolopendra"] then
+                        matchedReason="Fish: Skolopendra (Obsidian Trench Hunt)"
+                        matchedLabel="Skolopendra"
+                        matchedFish="Skolopendra"
                         break
                     elseif neededHuntKeywords[h.low] then
                         matchedReason="Material: "..neededHuntKeywords[h.low]
@@ -22590,6 +23476,9 @@ function ML.farmLiveHunt(hunt,activeFn,state)
         end
         ML.checkOxygenAndSafety(activeFn,hunt.name)
         ML.fishingWatchdogTick(activeFn,hunt.name)
+        if string.find(string.lower(tostring(hunt.name or "")),"obsidian",1,true) or string.find(string.lower(tostring(hunt.name or "")),"skolopendra",1,true) or string.find(string.lower(tostring(hunt.name or "")),"charybdis",1,true) then
+            pcall(ML.maintainObsidianTrenchProtection,activeFn,false)
+        end
         ML.keepDirectPositionTick()
         if mlAutoFavOn then pcall(mlFavouriteNeededNow,state,{targetFishName,hunt.label,"Meg's Fang","Meg's Spine"}) end
         -- Stop early if target hunt fish was discovered in Bestiary!
@@ -23150,8 +24039,14 @@ function ML.solvePuzzleRod(entry,activeFn,state)
                 ML.buyAndUseTotem("Avalanche Totem",activeFn,state,"Heaven's Rod · Yellow Crystal")
                 task.wait(1.0)
             end
-            -- Place owned crystals using exact server color keys ("Blue","Red","Green","Yellow") — ONLY TP to Glacial Grotto if at least 1 unplaced crystal is owned!
+            -- Place owned crystals using exact server color keys ("Blue","Red","Green","Yellow") — ONLY TP to Glacial Grotto if at least 1 unplaced crystal is owned, and VERIFY actual placement count increased!
             local placeRE=net:FindFirstChild("RE/NorthFinalPuzzleService/Place")
+            local function countPlaced(tbl)
+                local n=0
+                for _,ck in ipairs({"Blue","Green","Yellow","Red"}) do if tbl and tbl[ck] then n+=1 end end
+                return n
+            end
+            local beforePlaced=countPlaced(pState)
             local toPlace={}
             for _,pair in ipairs({{"Blue","Blue Energy Crystal"},{"Green","Green Energy Crystal"},{"Yellow","Yellow Energy Crystal"},{"Red","Red Energy Crystal"}}) do
                 if not pState[pair[1]] and mlCountItem(pair[2])>0 then table.insert(toPlace,pair) end
@@ -23163,16 +24058,36 @@ function ML.solvePuzzleRod(entry,activeFn,state)
                     if not (activeFn() and alive()) then break end
                     ML.equipToolByName(pair[2])
                     pcall(function() placeRE:FireServer(pair[1]) end)
+                    -- Also trigger any matching pedestal ProximityPrompt in Glacial Grotto
+                    for _,ped in ipairs(CollectionService:GetTagged("NorthFinalPuzzle")) do
+                        for _,pr in ipairs(ped:GetDescendants()) do
+                            if pr:IsA("ProximityPrompt") and pr.Enabled then
+                                local pos=pr.Parent and (pr.Parent:IsA("BasePart") and pr.Parent.Position or (pr.Parent:IsA("Model") and pr.Parent:GetPivot().Position))
+                                if pos and (pos-ML.AREA_COORDS["Glacial Grotto"]).Magnitude<140 then
+                                    pcall(teleportTo,pos+Vector3.new(0,3,0),pos.Y-25)
+                                    ML.equipToolByName(pair[2])
+                                    pcall(activatePrompt,pr)
+                                end
+                            end
+                        end
+                    end
                     task.wait(0.35)
                 end
             end
+            -- Re-read server puzzle state so we NEVER return true when 0 crystals actually placed (fixes Glacial Grotto infinite bounce!)
+            local afterState=pState
+            if stRF then
+                local okSt2,pState2=pcall(function() return stRF:InvokeServer() end)
+                if okSt2 and type(pState2)=="table" then afterState=pState2 end
+            end
+            local afterPlaced=countPlaced(afterState)
             if ML.readLegacyPath("GatesOpened.NorthFinalPuzzleDoor")~=true then
                 local missingC={}
                 for _,pair in ipairs({{"Blue","Blue"},{"Green","Green"},{"Yellow","Yellow"},{"Red","Red"}}) do
-                    if not pState[pair[1]] then table.insert(missingC,pair[2]) end
+                    if not afterState[pair[1]] then table.insert(missingC,pair[2]) end
                 end
                 if #missingC>0 then
-                    return #toPlace>0,"Glacial Grotto Vault still needs Energy Crystals: "..table.concat(missingC,", ")
+                    return afterPlaced>beforePlaced,"Glacial Grotto Vault still needs Energy Crystals: "..table.concat(missingC,", ")
                 end
             end
         end
@@ -23334,8 +24249,11 @@ mlRunQuestRod=function(qrEntry,activeFn,state)
             if qState==1 or qState==3 then
                 local phrase=raw and (qState==3 and raw.GiveOption or raw.AcceptOption) or nil
                 local npc=questNpc(qd,raw)
-                mlStatus:SetText(string.format("Masterline [Quest %s]: talking to NPC for %s...",rodName,qid))
-                mlUpdateWork("Stage 4 · Auto Quest Rod","Quest Rod: "..rodName.." ("..qid..")",qState==3 and "Turn in completed quest to NPC to claim reward" or "Accept / start quest from NPC "..tostring(npc and npc.Name or qd.AcceptIndicatorTag or "?"),"Approaching NPC & clicking quest dialog automatically")
+                if not npc then
+                    return false,"Quest NPC not loaded/found ("..tostring(qd and qd.AcceptIndicatorTag or qid)..")"
+                end
+                mlStatus:SetText(string.format("Masterline [Quest %s]: talking to NPC %s for %s...",rodName,tostring(npc.Name),qid))
+                mlUpdateWork("Stage 4 · Auto Quest Rod","Quest Rod: "..rodName.." ("..qid..")",qState==3 and "Turn in completed quest to NPC to claim reward" or "Accept / start quest from NPC "..tostring(npc.Name),"Approaching NPC & clicking quest dialog automatically")
                 local iOk,iWhy=mlInteractNpc(npc,phrase,activeFn)
                 task.wait(0.6)
                 if questShared:GetState(player,qid)==qState then
@@ -23683,6 +24601,9 @@ local function mlFarmBestiaryLocation(locEntry,activeFn,state)
         end
         ML.checkOxygenAndSafety(activeFn,locName)
         ML.fishingWatchdogTick(activeFn,locName)
+        if string.lower(tostring(locName or ""))=="obsidian trench" or ML.isInObsidianTrench() then
+            pcall(ML.maintainObsidianTrenchProtection,activeFn,false)
+        end
         if mlCheckMerchantAndRandomRod(activeFn,state) then
             mlStopFishingAndSell()
             return true,"Caught Travelling Merchant / Random Rod! Resuming..."
@@ -23734,10 +24655,10 @@ local function mlFarmBestiaryLocation(locEntry,activeFn,state)
                     currentTarget=nextTarget
                     if ML.autoWeatherTotem then pcall(ML.ensureWeatherAndTimeForFish,nextTarget,activeFn,state) end
                     if support then
-                        local wantRod=support.ChooseRod(nextTarget)
+                        local wantRod=support.ChooseRod(nextTarget,nil,locName)
                         local held=rod()
                         if wantRod and (not held or held.Name~=wantRod) then
-                            pcall(support.EquipRodFor,nextTarget)
+                            pcall(support.EquipRodFor,nextTarget,nil,locName)
                         end
                     end
                     pcall(ML.syncHighRarityAurora,{nextTarget},false)
@@ -23823,6 +24744,8 @@ function ML.runEndgameEventSpawner(activeFn,state,onlyLoc)
         ["blue whale"]={"Sundial Totem"},
         ["tidecrasher archon"]={"Poseidon Wrath Totem"},
         ["kerauno wyrm"]={"Zeus Storm Totem"},
+        ["veiled charybdis"]={"Sundial Totem"},
+        ["skolopendra"]={"Tempest Totem","Smokescreen Totem"},
     }
     local DISTURBANCE_LOCS={
         ["mossjaw"]="Lost Jungle",
@@ -23846,6 +24769,7 @@ function ML.runEndgameEventSpawner(activeFn,state,onlyLoc)
         ["leviathan"]="Cultist Lair",
         ["styx angler"]="Hades' Underworld of Indefinite",
         ["skolopendra"]="Obsidian Trench",
+        ["veiled charybdis"]="Obsidian Trench",
         ["legionnaire lamprey"]="Bellona's Frenzy of War",
         ["helios sunray"]="Apollo's Song of Light",
         ["tidecrasher archon"]="Poseidon's Storm of Floods",
@@ -23894,6 +24818,9 @@ function ML.runEndgameEventSpawner(activeFn,state,onlyLoc)
             while activeFn() and alive() and os.clock()-t0<150 do
                 ML.checkOxygenAndSafety(activeFn,distLoc)
                 ML.fishingWatchdogTick(activeFn,distLoc)
+                if distLoc=="Obsidian Trench" or ML.isInObsidianTrench() then
+                    pcall(ML.maintainObsidianTrenchProtection,activeFn,false)
+                end
                 ML.keepDirectPositionTick()
                 local spawnedNow,zNow=ML.isLiveHuntSpawnedForFish(fn)
                 if spawnedNow and zNow then
@@ -24378,7 +25305,12 @@ do
         local aurTag=aurOn and ("Aurora: ON"..(ML.liveAuroraTarget~="" and (" ["..ML.liveAuroraTarget.."]") or "")) or "Aurora: Auto"
         local pRep=ML.lastPlaceReport
         local plTag=pRep and string.format("Places: %d/%d",pRep.unlockedCount,pRep.total) or "Places: -"
-        refs.prepText.Text=string.format("%s | Mask: %s | Raft: %s | O2: %.0f%% | %s | Mut: %s",plTag,maskEq and "ON ✓" or (hasMask and "Owned" or "Need"),hasRaft and "✓" or "Need",oxPct,aurTag,tostring(ML.mutationMode or "Auto"))
+        local obsTag=""
+        if ML.isInObsidianTrench() then
+            local hObs,rObs,_,remObs=ML.getTrenchSuppressionState(false)
+            obsTag=hObs and string.format(" | Trench: -%d%% (%.0fs)",math.floor(rObs or 0),remObs or 0) or " | Trench: Clean ✓"
+        end
+        refs.prepText.Text=string.format("%s | Mask: %s | Raft: %s | O2: %.0f%% | %s | Mut: %s%s",plTag,maskEq and "ON ✓" or (hasMask and "Owned" or "Need"),hasRaft and "✓" or "Need",oxPct,aurTag,tostring(ML.mutationMode or "Auto"),obsTag)
         local sup=getgenv().SNHubProgression
         local rTier=(sup and sup.activeRodTier) or "Auto"
         local rName=(sup and sup.activeRodName) or (rod() and rod().Name) or "-"
@@ -24431,7 +25363,7 @@ mlCtrlCard:CreateToggle({Name="Auto Masterline Rod (Full Auto)",Default=false,Fl
     if SN.Flags.AntiHeatImmunity and not SN.Flags.AntiHeatImmunity:Get() then pcall(function() SN.Flags.AntiHeatImmunity:Set(true) end) end
     if SN.Flags.OaklingGuard and SN.Flags.OaklingGuard:Get() then pcall(function() SN.Flags.OaklingGuard:Set(false) end) end
     -- Pause conflicting automation loops
-    for _,fn in ipairs({"AutoEvent","AutoSpear","AutoGetRod","AutoRodMastery","AutoBestiary","AutoLayerQuest","AutoGlidingFullQuest","AutoMerlinQuest","AutoMarianaTrials","FastLevelFarm","TopCoinFarm"}) do
+    for _,fn in ipairs({"AutoObsidianTrench","AutoBestiaryFull","AutoEvent","AutoSpear","AutoGetRod","AutoRodMastery","AutoBestiary","AutoLayerQuest","AutoGlidingFullQuest","AutoMerlinQuest","AutoMarianaTrials","FastLevelFarm","TopCoinFarm"}) do
         local fl=SN.Flags[fn]
         if fl and fl:Get() then fl:Set(false) end
     end
@@ -26949,33 +27881,35 @@ local okAL,errAL=pcall(function()
         return AL.tidefallOfferings(activeFn,state)
     end
 
-    -- Solver 6: Northern Expedition (Winter Cloak + Oxygen Tank -> 5 Mountain Layers + Levers/Buttons)
+    -- Solver 6: Northern Expedition (Winter Cloak + Oxygen Tank -> ONLY visit incomplete puzzle layers; NEVER idle in Glacial Grotto without unplaced crystals!)
     local function solveNorthernLayer(activeFn,state)
         local ml=getML()
         if not ml then return false,"Masterline helper unavailable" end
-        alSetAction("Northern Expedition","Layers 1-5","Equipping Winter Cloak & Oxygen Tank + activating mountain puzzle buttons/levers...")
+        local leversDone=ml.readLegacyPath("Cache.FrozenLeverPuzzle")==true
+        local doorDone=ml.readLegacyPath("GatesOpened.NorthFinalPuzzleDoor")==true
+        if leversDone and doorDone then return true,"Northern Expedition Glacial Grotto Vault already open ✓" end
+        alSetAction("Northern Expedition","Mountain Puzzles","Checking Winter Cloak, Oxygen Tank & incomplete mountain puzzles...")
         if AL.buyGear and type(ml.ensureGearOwnedAndEquipped)=="function" then
             ml.ensureGearOwnedAndEquipped({
                 {name="Winter Cloak",mode="Cold"},
                 {name="Advanced Oxygen Tank",fallback="Basic Oxygen Tank",mode="Oxygen",optional=true},
             },activeFn,state)
         end
-        local acted=0
-        for _,loc in ipairs({"Northern Summit","Overgrowth Caves","Frigid Cavern","Cryogenic Canal","Glacial Grotto"}) do
-            if not (activeFn() and alive()) then break end
-            local pos=ml.AREA_COORDS[loc]
-            if pos then
-                if not safeTpPos(pos) then continue end
+        if not leversDone then
+            local pos=ml.AREA_COORDS["Frigid Cavern"]
+            if pos and safeTpPos(pos) then
                 task.wait(0.45)
-                for _,tag in ipairs({"PuzzleButton","FrozenLeverPuzzle","NorthFinalPuzzle"}) do
-                    acted+=interactTaggedPrompts(tag,4,activeFn)
+                local actRF=net:FindFirstChild("RF/FrozenLeverPuzzle/ActiveLever")
+                if actRF then
+                    for i=1,6 do pcall(function() actRF:InvokeServer("Lever"..i) end) task.wait(0.15) end
                 end
+                interactTaggedPrompts("FrozenLeverPuzzle",6,activeFn)
             end
         end
-        if activeFn() then
-            return ml.solvePuzzleRod({name="Heaven's Rod",data=hubState.library.rods["Heaven's Rod"]},activeFn,state)
+        if not doorDone and activeFn() then
+            return ml.solvePuzzleRod({name="Heaven's Rod",from="Glacial Grotto",data=hubState.library.rods["Heaven's Rod"]},activeFn,state)
         end
-        return false,"Stopped"
+        return ml.readLegacyPath("GatesOpened.NorthFinalPuzzleDoor")==true,"Northern Expedition puzzle checked"
     end
 
     local function ensureLayerForLocation(locName,activeFn,state)
@@ -37999,7 +38933,7 @@ end})
 infoTab:CreateParagraph({Title="Build 2026.12.30-R11",Content="Zrx Hub build: Real Multi-Catch Engine (0ms Kilat Rod in Normal/Fast/Tryhard + Parallel Water Crab Cage Wave up to 30 cages + Native Multi-Catch Rod Selector + 5-10+ Stacked Real Fish Notifs), Nearest Solid Shore Scanner, Auto Zone Rod-Durability, Skip This Quest, Fixed Auto Quest Rod, and Upgraded All-Rod Auto-Perfect Minigames."})
 infoTab:CreateButton({Name="Refresh Stats",Callback=refreshStats})
 infoTab:CreateButton({Name="Stop All Automation",Callback=function()
-    for _,flag in ipairs({"AutoBestiaryFull","AutoUnlockAllMaps","AutoUnlockAtlantis","AutoUnlockAllRods","AutoBuyAuroraStock","AdvAutoUseTotem","AutoTotemDayNight","AutoAllRodMinigames","AutoMetronomeLullaby","AutoParryOppressor","AutoMinigameBonus","AutoBalanceMinigame","AutoMerlinQuest","AutoMerlinShop","AutoScyllaMinigame","AutoShellFarm","AutoFeedAquarium","AutoLayerQuest","AutoFallenDivinity","AutoMarianaTrials","FishingAutoBuyBait","FishingAutoOpenCrates","AutoCompanion","AutoGlidingFullQuest","AutoTerminus","FastLevelFarm","TopCoinFarm","AutoSantaQuestline","AutoPeppermint","AutoEvent","AutoGetRod","AutoRodMastery","AutoMasterlineRod","AutoFabulousRod","AutoFishing","AutoSpear","AutoHarpoon","AutoHarpoonClickOnly","AutoAuroraTotem","AutoMerlinLuck","AutoOrnamentRush","AutoAppraise","AutoOpenBaitCrate","InstantShake","ReelBooster","AutoSell","AutoEnchant","InfiniteOxygen","AntiColdImmunity","AntiHeatImmunity","OxygenGuard","ColdGuard","AutoSurvivalGear","OaklingGuard","FishContactGuard"}) do
+    for _,flag in ipairs({"AutoObsidianTrench","NoObsidianTrenchDebuff","AutoBestiaryFull","AutoUnlockAllMaps","AutoUnlockAtlantis","AutoUnlockAllRods","AutoBuyAuroraStock","AdvAutoUseTotem","AutoTotemDayNight","AutoAllRodMinigames","AutoMetronomeLullaby","AutoParryOppressor","AutoMinigameBonus","AutoBalanceMinigame","AutoMerlinQuest","AutoMerlinShop","AutoScyllaMinigame","AutoShellFarm","AutoFeedAquarium","AutoLayerQuest","AutoFallenDivinity","AutoMarianaTrials","FishingAutoBuyBait","FishingAutoOpenCrates","AutoCompanion","AutoGlidingFullQuest","AutoTerminus","FastLevelFarm","TopCoinFarm","AutoSantaQuestline","AutoPeppermint","AutoEvent","AutoGetRod","AutoRodMastery","AutoMasterlineRod","AutoFabulousRod","AutoFishing","AutoSpear","AutoHarpoon","AutoHarpoonClickOnly","AutoAuroraTotem","AutoMerlinLuck","AutoOrnamentRush","AutoAppraise","AutoOpenBaitCrate","InstantShake","ReelBooster","AutoSell","AutoEnchant","InfiniteOxygen","AntiColdImmunity","AntiHeatImmunity","OxygenGuard","ColdGuard","AutoSurvivalGear","OaklingGuard","FishContactGuard"}) do
         local handle=SN.Flags[flag]
         if handle and handle:Get() then handle:Set(false) end
     end
@@ -38035,7 +38969,7 @@ getgenv().SNHubWindow=Window
 getgenv().SNHubStop=function(keepMenu)
     if mobileSupport.navigation and mobileSupport.navigation.clearanceProbe then pcall(function() mobileSupport.navigation.clearanceProbe:Destroy() end) mobileSupport.navigation.clearanceProbe=nil end
     getgenv().SNHubTerminusActive=false
-    for _,name in ipairs({"AutoBestiaryFull","AutoUnlockAllMaps","AutoUnlockAllRods","AutoBuyAuroraStock","AdvAutoUseTotem","AutoTotemDayNight","AutoAllRodMinigames","AutoMetronomeLullaby","AutoParryOppressor","AutoMinigameBonus","AutoBalanceMinigame","AutoMerlinQuest","AutoMerlinShop","AutoScyllaMinigame","AutoShellFarm","AutoFeedAquarium","HideIdentity","AutoLayerQuest","AutoFallenDivinity","AutoMarianaTrials","FishingAutoBuyBait","FishingAutoOpenCrates","AutoCompanion","AutoGlidingFullQuest","AutoTerminus","FastLevelFarm","TopCoinFarm","AutoSantaQuestline","AutoPeppermint","AutoEvent","AutoGetRod","AutoRodMastery","AutoMasterlineRod","AutoFabulousRod","AutoFishing","AutoSpear","AutoHarpoon","AutoHarpoonClickOnly","AutoAuroraTotem","AutoMerlinLuck","AutoOrnamentRush","AutoAppraise","AutoOpenBaitCrate","AutoSell","AutoEnchant","InfiniteOxygen","AntiColdImmunity","AntiHeatImmunity","OxygenGuard","ColdGuard","AutoSurvivalGear","InstantShake","ReelBooster","OaklingGuard","FishContactGuard","Fullbright","FPSBoost"}) do
+    for _,name in ipairs({"AutoObsidianTrench","NoObsidianTrenchDebuff","AutoBestiaryFull","AutoUnlockAllMaps","AutoUnlockAllRods","AutoBuyAuroraStock","AdvAutoUseTotem","AutoTotemDayNight","AutoAllRodMinigames","AutoMetronomeLullaby","AutoParryOppressor","AutoMinigameBonus","AutoBalanceMinigame","AutoMerlinQuest","AutoMerlinShop","AutoScyllaMinigame","AutoShellFarm","AutoFeedAquarium","HideIdentity","AutoLayerQuest","AutoFallenDivinity","AutoMarianaTrials","FishingAutoBuyBait","FishingAutoOpenCrates","AutoCompanion","AutoGlidingFullQuest","AutoTerminus","FastLevelFarm","TopCoinFarm","AutoSantaQuestline","AutoPeppermint","AutoEvent","AutoGetRod","AutoRodMastery","AutoMasterlineRod","AutoFabulousRod","AutoFishing","AutoSpear","AutoHarpoon","AutoHarpoonClickOnly","AutoAuroraTotem","AutoMerlinLuck","AutoOrnamentRush","AutoAppraise","AutoOpenBaitCrate","AutoSell","AutoEnchant","InfiniteOxygen","AntiColdImmunity","AntiHeatImmunity","OxygenGuard","ColdGuard","AutoSurvivalGear","InstantShake","ReelBooster","OaklingGuard","FishContactGuard","Fullbright","FPSBoost"}) do
         local flag=SN.Flags[name]
         if flag and flag:Get() then flag:Set(false) end
     end
