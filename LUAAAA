@@ -5954,23 +5954,91 @@ local function updateFishingSession(stage,progress)
     end
     if fishingSessionProgress then fishingSessionProgress:Set(pVal) end
 end
-local function refreshStats()
-    local ls = player:FindFirstChild("leaderstats")
-    if not ls then return end
-    local cash = ls:FindFirstChild("C$")
-    local level = ls:FindFirstChild("Level")
-    if cash then cashStat:Set(cash.Value) end
-    if level then levelStat:Set(level.Value) end
-end
-local function caughtCount()
+local function caughtCountObj()
     local stats=workspace:FindFirstChild("PlayerStats")
     local folder=stats and stats:FindFirstChild(player.Name)
     folder=folder and folder:FindFirstChild("T")
     folder=folder and folder:FindFirstChild(player.Name)
     folder=folder and folder:FindFirstChild("Stats")
-    local caught=folder and folder:FindFirstChild("tracker_fishcaught")
-    return caught and caught.Value or 0
+    return folder and folder:FindFirstChild("tracker_fishcaught") or nil
 end
+local function caughtCount()
+    local caught=caughtCountObj()
+    return caught and (tonumber(caught.Value) or 0) or 0
+end
+hubState.catchTimestamps={}
+hubState.lastObservedCatch=nil
+hubState.firstCatchAt=nil
+local function updateCatchRateStats(forceDelta)
+    local now=os.clock()
+    local cur=caughtCount()
+    if hubState.sessionCatchStart==nil then hubState.sessionCatchStart=cur end
+    if hubState.lastObservedCatch==nil then hubState.lastObservedCatch=cur end
+    local delta=math.max(0,cur-hubState.lastObservedCatch)
+    if type(forceDelta)=="number" and forceDelta>delta then delta=math.floor(forceDelta) end
+    if cur>hubState.lastObservedCatch then hubState.lastObservedCatch=cur end
+    if delta>0 then
+        if not hubState.firstCatchAt then hubState.firstCatchAt=now end
+        if hubState.lastCatchTime and now>hubState.lastCatchTime then
+            local cyc=now-hubState.lastCatchTime
+            pcall(function() cycleStat:Set(cyc) end)
+            pcall(function() player:SetAttribute("SNFishingCycleSeconds",cyc) end)
+        end
+        hubState.lastCatchTime=now
+        for _=1,math.min(delta,50) do
+            table.insert(hubState.catchTimestamps,now)
+        end
+    end
+    local ts=hubState.catchTimestamps
+    local cutoff=now-60
+    local writeIdx=1
+    for i=1,#ts do
+        if ts[i]>=cutoff then
+            ts[writeIdx]=ts[i]
+            writeIdx+=1
+        end
+    end
+    for i=writeIdx,#ts do ts[i]=nil end
+    local fpm=0
+    if #ts>0 then
+        local span=math.clamp(now-(hubState.firstCatchAt or ts[1]),5,60)
+        fpm=(#ts*60)/span
+    elseif cur>(hubState.sessionCatchStart or cur) then
+        local elapsed=math.max(now-hubState.sessionStarted,5)
+        fpm=((cur-hubState.sessionCatchStart)*60)/elapsed
+    end
+    pcall(function() catchStat:Set(cur) end)
+    pcall(function() rateStat:Set(fpm) end)
+    return cur,fpm
+end
+local function refreshStats()
+    local ls = player:FindFirstChild("leaderstats")
+    if ls then
+        local cash = ls:FindFirstChild("C$")
+        local level = ls:FindFirstChild("Level")
+        if cash then cashStat:Set(cash.Value) end
+        if level then levelStat:Set(level.Value) end
+    end
+    pcall(updateCatchRateStats)
+end
+task.spawn(function()
+    local hookedObj=nil
+    local hookedConn=nil
+    while alive() do
+        local obj=caughtCountObj()
+        if obj and obj~=hookedObj then
+            if hookedConn then pcall(function() hookedConn:Disconnect() end) end
+            hookedObj=obj
+            pcall(updateCatchRateStats)
+            hookedConn=obj.Changed:Connect(function()
+                if alive() then pcall(updateCatchRateStats) end
+            end)
+        end
+        pcall(updateCatchRateStats)
+        task.wait(1)
+    end
+    if hookedConn then pcall(function() hookedConn:Disconnect() end) end
+end)
 local function fishingInventorySnapshot(includeAll)
     if not hubState.fishingDataController then
         local ok,controller=pcall(function()
@@ -7652,7 +7720,7 @@ do
                 local gained=caughtCount()-catchBefore
                 if gained>0 then
                     catchBefore=caughtCount()
-                    pcall(function() catchStat:Set(catchBefore) end)
+                    pcall(updateCatchRateStats,gained)
                     pcall(notifyAutoFishCatch,hubState.cycleFishInventoryBefore)
                     if hubState.RB.multiCatchOn then
                         updateFishingSession(string.format("Multi-Catch %dx (+%d)",tonumber(hubState.RB.multiCatchCount) or 3,gained),100)
@@ -7817,7 +7885,7 @@ do
                 local gained=caughtCount()-catchBefore
                 if gained>0 then
                     catchBefore=caughtCount()
-                    pcall(function() catchStat:Set(catchBefore) end)
+                    pcall(updateCatchRateStats,gained)
                     pcall(notifyAutoFishCatch,hubState.cycleFishInventoryBefore)
                     updateFishingSession("Tryhard Perfect Catch",100)
                 end
@@ -8194,7 +8262,7 @@ task.spawn(function()
                             local okCl,resCl=pcall(function() return claimRF:InvokeServer(cid) end)
                             if okCl and resCl then
                                 mcStats.cagesClaimed+=1
-                                pcall(function() catchStat:Set(caughtCount()) end)
+                                pcall(updateCatchRateStats,1)
                             end
                         end)
                     end
@@ -8475,14 +8543,7 @@ local autoFishingToggle=automationCard:CreateToggle({Name="Auto Fishing",Default
                     -- (idle rod, no bobber and no equip operation) still gates the next cast.
                     hubState.castRetryAt=0
                     hubState.RB.pendingRecatchAt=os.clock()
-                    catchStat:Set(caughtCount())
-                    local now=os.clock()
-                    if hubState.lastCatchTime then
-                        cycleStat:Set(now-hubState.lastCatchTime)
-                        player:SetAttribute("SNFishingCycleSeconds",now-hubState.lastCatchTime)
-                    end
-                    hubState.lastCatchTime=now
-                    if hubState.sessionCatchStart then rateStat:Set((caughtCount()-hubState.sessionCatchStart)*60/math.max(now-hubState.sessionStarted,1)) end
+                    pcall(updateCatchRateStats,gained)
                     setStatus("Fish caught: +"..tostring(gained))
                     updateFishingSession("Catch",100)
                 elseif hubState.pendingIntentionalFail then
@@ -8798,7 +8859,7 @@ mobileSupport.navigation=(function()
         for _,v in ipairs(extra or {}) do if typeof(v)=="Instance" then table.insert(out,v) end end
         return out
     end
-    N.interiorSeeds={["Carrot Garden"]=Vector3.new(3709.5,-1127.9,-1094.0),["Volcanic Vents"]=Vector3.new(-3494,-2260.5462,3858),["Obsidian Trench"]=Vector3.new(-1676.9,-12361.8,-52.1)}
+    N.interiorSeeds={["Carrot Garden"]=Vector3.new(3709.5,-1127.9,-1094.0),["Volcanic Vents"]=Vector3.new(-3494,-2260.5462,3858),["Obsidian Trench"]=Vector3.new(-1676.9,-12361.8,-52.1),["Bellona's Frenzy of War"]=Vector3.new(-8630,-2345,625),["Legionnaire Lamprey Hunt"]=Vector3.new(-8920,-2315,360)}
     function N.obsidianWaterPart()
         local w=workspace:FindFirstChild("world")
         local m=w and w:FindFirstChild("map")
@@ -11698,44 +11759,114 @@ return function(D,Model)
     local logInfo=history:CreateParagraph({Title="Inventory Changes",Content="No new fish since the module started."})
     history:CreateParagraph({Title="Log Legend",Content="Name, Mutation, Shiny, Sparkling, weight, and Stack are read from item data. Fish received from gifts or trades are also logged."})
     history:CreateButton({Name="Clear Session Log",Callback=function() table.clear(log) arrivals=0 end})
-    local appraiseCard=mobileSupport.tabs.Inventory:CreateSection("Auto Appraise",1)
+    local appraiseCard=mobileSupport.tabs.Inventory:CreateSection("Super Instant Auto Appraise",1)
     local appraiseGetCost=net:FindFirstChild("RF/AppraiseAnywhere/GetCost")
     local appraiseFire=net:FindFirstChild("RF/AppraiseAnywhere/Fire")
     local inventoryController
     local appraiseMutationCatalog={}
     pcall(function() inventoryController=mobileSupport.requireIsolated(RS.client.legacyControllers.InventoryController) end)
     pcall(function() appraiseMutationCatalog=mobileSupport.requireIsolated(RS.shared.modules.fishing.mutations) end)
-    local appraiseTarget="Select Mutation"
-    local appraiseStatus=appraiseCard:CreateLabel("Appraise: ready")
-    local function appraiseMutationOptions()
-        local seen={}
-        local out={"Select Mutation"}
-        local known={"Abyssal","Atlantean","Celestial","Crystalized","Electric","Frozen","Glossy","Lunar","Midas","Mythical","Negative","Scorched","Sea King","Shadow","Sparkling","Shiny"}
-        for _,name in ipairs(known) do seen[name]=true table.insert(out,name) end
-        for name,definition in pairs(appraiseMutationCatalog and appraiseMutationCatalog.Mutations or {}) do
-            if type(name)=="string" and type(definition)=="table" and not seen[name] then
-                seen[name]=true
-                table.insert(out,name)
-            end
-        end
-        local data=dc and dc.InventoryReplicator and dc.InventoryReplicator.Data
-        for _,entry in pairs(data and data.Inventory or {}) do
-            local mutation=entry and entry.sub and entry.sub.Mutation
-            if type(mutation)=="string" and mutation~="" and not seen[mutation] then seen[mutation]=true table.insert(out,mutation) end
-        end
-        table.sort(out,function(a,b) if a==b then return false elseif a=="Select Mutation" then return true elseif b=="Select Mutation" then return false end return a<b end)
-        return out
-    end
-    local appraiseStopMissingRod=true
+    local appraiseTarget="Any / None (Shiny/Sparkling Only)"
+    local appraiseExtraMutations=""
+    local appraiseComboMode="Combine ALL Checked (Shiny + Sparkling + Mutation)"
+    local appraiseSpeedMode="Super Instant (Zero-Delay · Exact Stop)"
+    local appraiseStopMissingRod=false
     local appraiseNeedShiny=false
     local appraiseNeedSparkling=false
+    local appraiseAutoFav=true
     local appraiseUseNpcFallback=true
-    local appraiseTargetDrop=appraiseCard:CreateDropdown({Name="Stop on Mutation",Options=appraiseMutationOptions(),Default="Select Mutation",Flag="AppraiseTargetMutation",Callback=function(value) appraiseTarget=tostring(value or "Select Mutation") end})
-    appraiseCard:CreateToggle({Name="Require Shiny (Combo: Shiny + Mutation)",Default=false,Flag="AppraiseNeedShiny",Callback=function(on) appraiseNeedShiny=on==true end})
-    appraiseCard:CreateToggle({Name="Require Sparkling (Combo: Sparkling + Mutation)",Default=false,Flag="AppraiseNeedSparkling",Callback=function(on) appraiseNeedSparkling=on==true end})
-    appraiseCard:CreateToggle({Name="Use Moosewood NPC Fallback (No Gamepass)",Default=true,Flag="AppraiseUseNpcFallback",Callback=function(on) appraiseUseNpcFallback=on==true end})
-    appraiseCard:CreateToggle({Name="Stop on ANY Missing Rod Mutation",Default=true,Flag="AppraiseStopMissingRodMut",Callback=function(on) appraiseStopMissingRod=on==true end})
+    local appraiseStatus=appraiseCard:CreateLabel("Super Instant Appraise: ready (hold a fish & select targets)")
+
+    local function appraiseMutationOptions()
+        local seen={}
+        local list={}
+        local mutTbl=type(appraiseMutationCatalog)=="table" and (appraiseMutationCatalog.Mutations or appraiseMutationCatalog) or {}
+        -- Prioritize ALL real Appraisable mutations (Chance > 0 in game's Mutations table!)
+        for name,def in pairs(mutTbl) do
+            if type(name)=="string" and type(def)=="table" and (tonumber(def.Chance) or 0)>0 and not seen[name] then
+                seen[name]=true
+                table.insert(list,name)
+            end
+        end
+        if #list==0 then
+            for _,name in ipairs({"Abyssal","Albino","Amber","Darkened","Electric","Fossilized","Frozen","Glossy","Greedy","Hexed","Lunar","Midas","Mosaic","Mythical","Negative","Scorched","Silver","Translucent"}) do
+                if not seen[name] then seen[name]=true table.insert(list,name) end
+            end
+        end
+        table.sort(list)
+        table.insert(list,1,"Any / None (Shiny/Sparkling Only)")
+        return list
+    end
+
+    local function normAppMut(s)
+        local low=string.lower(tostring(s or "")):gsub("[%s_%-]+","")
+        if low=="crystallized" then low="crystalized" end
+        return low
+    end
+
+    local function getSelectedMutationSet()
+        local set={}
+        local labels={}
+        local function addM(raw)
+            local cleaned=tostring(raw or ""):gsub("^%s+",""):gsub("%s+$","")
+            if cleaned=="" or cleaned=="Select Mutation" or cleaned=="Any / None (Shiny/Sparkling Only)" or cleaned=="None" then return end
+            local k=normAppMut(cleaned)
+            if k~="" and not set[k] then
+                set[k]=cleaned
+                table.insert(labels,cleaned)
+            end
+        end
+        addM(appraiseTarget)
+        for part in string.gmatch(tostring(appraiseExtraMutations or ""),"[^,;]+") do
+            addM(part)
+        end
+        return set,labels
+    end
+
+    local function describeAppraiseTarget()
+        local _,mutLabels=getSelectedMutationSet()
+        local parts={}
+        if appraiseNeedShiny then table.insert(parts,"Shiny") end
+        if appraiseNeedSparkling then table.insert(parts,"Sparkling") end
+        if #mutLabels>0 then table.insert(parts,table.concat(mutLabels,"/")) end
+        if #parts==0 then return appraiseStopMissingRod and "Any Missing Rod Mutation" or "None selected" end
+        local sep=string.find(appraiseComboMode,"ANY",1,true) and " OR " or " + "
+        return table.concat(parts,sep)
+    end
+
+    local appraiseTargetDrop=appraiseCard:CreateDropdown({Name="Target Mutation (Appraisable)",Options=appraiseMutationOptions(),Default=appraiseTarget,Flag="AppraiseTargetMutation",Callback=function(value)
+        appraiseTarget=tostring(value or "Any / None (Shiny/Sparkling Only)")
+    end})
+    appraiseCard:CreateInput({Name="Extra Target Mutations (Optional)",Placeholder="Example: Mythical, Abyssal, Mosaic, Greedy",Default="",Flag="AppraiseExtraMutations",Callback=function(v)
+        appraiseExtraMutations=tostring(v or "")
+    end})
+    appraiseCard:CreateToggle({Name="Require Shiny (Can Combine with Sparkling & Mutation)",Default=false,Flag="AppraiseNeedShiny",Callback=function(on) appraiseNeedShiny=on==true end})
+    appraiseCard:CreateToggle({Name="Require Sparkling (Can Combine with Shiny & Mutation)",Default=false,Flag="AppraiseNeedSparkling",Callback=function(on) appraiseNeedSparkling=on==true end})
+    appraiseCard:CreateDropdown({
+        Name="Combo Match Logic",
+        Options={
+            "Combine ALL Checked (Shiny + Sparkling + Mutation)",
+            "Match ANY Checked (Shiny OR Sparkling OR Mutation)",
+        },
+        Default=appraiseComboMode,
+        Flag="AppraiseComboMode",
+        Callback=function(v) appraiseComboMode=tostring(v or "Combine ALL Checked (Shiny + Sparkling + Mutation)") end,
+    })
+    appraiseCard:CreateDropdown({
+        Name="Instant Appraise Speed Mode",
+        Options={
+            "Super Instant (Zero-Delay · Exact Stop)",
+            "Ultra Turbo (2x Pipelined)",
+        },
+        Default=appraiseSpeedMode,
+        Flag="AppraiseSpeedMode",
+        Callback=function(v) appraiseSpeedMode=tostring(v or "Super Instant (Zero-Delay · Exact Stop)") end,
+    })
+    appraiseCard:CreateToggle({Name="Auto Favourite When Target Reached",Default=true,Flag="AppraiseAutoFav",Callback=function(on) appraiseAutoFav=on==true end})
+    appraiseCard:CreateToggle({Name="Use Moosewood NPC (No Gamepass Needed)",Default=true,Flag="AppraiseUseNpcFallback",Callback=function(on) appraiseUseNpcFallback=on==true end})
+    appraiseCard:CreateToggle({Name="Stop on ANY Missing Rod Mutation",Default=false,Flag="AppraiseStopMissingRodMut",Callback=function(on) appraiseStopMissingRod=on==true end})
     appraiseCard:CreateButton({Name="Refresh Mutation List",Callback=function() appraiseTargetDrop:Refresh(appraiseMutationOptions(),true) end})
+
     local hasAppraiseAnywherePass=nil
     local function ownsAppraiseAnywherePass()
         if hasAppraiseAnywherePass~=nil then return hasAppraiseAnywherePass end
@@ -11745,8 +11876,20 @@ return function(D,Model)
     end
     local function equippedAppraiseItem()
         local inventory=dc and dc.InventoryReplicator and dc.InventoryReplicator.Data and dc.InventoryReplicator.Data.Inventory
+        if type(inventory)~="table" then return nil,nil,nil end
         local id=inventoryController and inventoryController.EquippedItemId
-        if not inventory or id==nil then return nil,nil,nil end
+        if id==nil then
+            local c=player.Character
+            for _,t in ipairs(c and c:GetChildren() or {}) do
+                if t:IsA("Tool") then
+                    local lv=t:FindFirstChild("link")
+                    if lv and lv:IsA("StringValue") and lv.Value~="" and inventory[lv.Value] then
+                        id=lv.Value break
+                    end
+                end
+            end
+        end
+        if id==nil then return nil,nil,nil end
         local key=tostring(id)
         return key,inventory[id] or inventory[key],id
     end
@@ -11760,21 +11903,27 @@ return function(D,Model)
         return #parts>0 and table.concat(parts," ") or "Normal"
     end
     local function matchesStandaloneTarget(sub)
-        local wantMut=(appraiseTarget~="Select Mutation" and appraiseTarget~="") and appraiseTarget or nil
-        local needS=appraiseNeedShiny or (wantMut=="Shiny")
-        local needSp=appraiseNeedSparkling or (wantMut=="Sparkling")
-        if wantMut=="Shiny" or wantMut=="Sparkling" then wantMut=nil end
-        if not wantMut and not needS and not needSp then return false end
-        if needS and not (sub and sub.Shiny==true) then return false end
-        if needSp and not (sub and sub.Sparkling==true) then return false end
-        if wantMut then
-            local curM=string.lower(tostring(sub and sub.Mutation or "")):gsub("[%s_%-]","")
-            local tgtM=string.lower(wantMut):gsub("[%s_%-]","")
-            if curM=="crystallized" then curM="crystalized" end
-            if tgtM=="crystallized" then tgtM="crystalized" end
-            if curM~=tgtM then return false end
+        local mutSet,mutLabels=getSelectedMutationSet()
+        local hasMut=(#mutLabels>0)
+        local needS=(appraiseNeedShiny==true)
+        local needSp=(appraiseNeedSparkling==true)
+        if not hasMut and not needS and not needSp then return false end
+        local isShiny=(type(sub)=="table" and sub.Shiny==true)
+        local isSpark=(type(sub)=="table" and sub.Sparkling==true)
+        local curM=normAppMut(type(sub)=="table" and sub.Mutation or "")
+        local mutHit=hasMut and (curM~="" and mutSet[curM]~=nil)
+        local matchAny=(string.find(appraiseComboMode,"ANY",1,true)~=nil)
+        if matchAny then
+            if needS and isShiny then return true end
+            if needSp and isSpark then return true end
+            if mutHit then return true end
+            return false
+        else
+            if needS and not isShiny then return false end
+            if needSp and not isSpark then return false end
+            if hasMut and not mutHit then return false end
+            return true
         end
-        return true
     end
     local function matchesMissingRodMutation(itemName,mutName)
         if not appraiseStopMissingRod or type(mutName)~="string" or mutName=="" or mutName=="Normal" then return nil end
@@ -11782,39 +11931,49 @@ return function(D,Model)
         if type(fn)~="function" then return nil end
         local ok,needed=pcall(fn,itemName)
         if not (ok and type(needed)=="table") then return nil end
-        local mutL=string.lower(mutName)
+        local mutL=normAppMut(mutName)
         for mKey,rodList in pairs(needed) do
-            if string.lower(tostring(mKey))==mutL then
+            if normAppMut(mKey)==mutL then
                 return type(rodList)=="table" and table.concat(rodList,", ") or tostring(rodList)
             end
         end
         return nil
     end
-    local function appraiseCurrentFish()
+    local function appraiseCurrentFish(lockedName,lockedKey,keepNpcSession)
         if not inventoryController then return false,"InventoryController unavailable" end
+        local inv=dc and dc.InventoryReplicator and dc.InventoryReplicator.Data and dc.InventoryReplicator.Data.Inventory
         local id,item=equippedAppraiseItem()
+        local mlApi=getgenv().SNHubMasterlineML
+        if lockedName and (not item or tostring(item.name)~=tostring(lockedName)) then
+            local foundKey,foundEntry=nil,nil
+            if type(inv)=="table" then
+                if lockedKey and inv[lockedKey] and tostring(inv[lockedKey].name)==tostring(lockedName) then
+                    foundKey,foundEntry=tostring(lockedKey),inv[lockedKey]
+                else
+                    for k,e in pairs(inv) do
+                        if type(e)=="table" and tostring(e.name)==tostring(lockedName) and (not e.sub or e.sub.Favourited~=true) then
+                            foundKey,foundEntry=tostring(k),e break
+                        end
+                    end
+                end
+            end
+            if foundKey and foundEntry then
+                if mlApi and type(mlApi.ensureHeldAppraiseFish)=="function" then
+                    pcall(mlApi.ensureHeldAppraiseFish,foundKey,lockedName)
+                end
+                id,item=foundKey,foundEntry
+            end
+        end
         if not (id and item and type(item.name)=="string" and library and library.fish and library.fish[item.name]) then
             return false,"equip the fish you want to appraise first"
         end
+        local fishName=tostring(item.name)
         local beforeTraits=formatFishTraits(item.sub)
-        local mutation=tostring(item.sub and item.sub.Mutation or "Normal")
-        local hasComboTarget=(appraiseTarget~="Select Mutation" and appraiseTarget~="") or appraiseNeedShiny or appraiseNeedSparkling
-        if matchesStandaloneTarget(item.sub) then
-            local fRE=net:FindFirstChild("RE/Backpack/Favourite")
-            if fRE then pcall(function() fRE:FireServer(id,true) end) end
-            return true,"Target already matched: "..beforeTraits,true
-        end
-        if not (appraiseNeedShiny or appraiseNeedSparkling) then
-            local rodMatch0=matchesMissingRodMutation(item.name,mutation)
-            if rodMatch0 then
-                local fRE=net:FindFirstChild("RE/Backpack/Favourite")
-                if fRE then pcall(function() fRE:FireServer(id,true) end) end
-                return true,"Matched missing rod mutation: "..mutation.." (for "..rodMatch0..")",true
-            end
-        end
-        if not hasComboTarget and not appraiseStopMissingRod then return false,"select a target mutation / Shiny / Sparkling first" end
         local useAnywhere=ownsAppraiseAnywherePass() and appraiseGetCost~=nil and appraiseFire~=nil
-        local prevKey=id
+        local prevKey=tostring(id)
+        local prevSub=type(item.sub)=="table" and item.sub or {}
+        local prevW,prevM,prevS,prevSp,prevAp=prevSub.Weight,prevSub.Mutation,prevSub.Shiny,prevSub.Sparkling,prevSub.Appraised
+        local nextKey=prevKey
         if useAnywhere then
             local costOk,cost=pcall(function() return appraiseGetCost:InvokeServer() end)
             local price=tonumber(cost)
@@ -11822,77 +11981,113 @@ return function(D,Model)
             if price and cashValue and cashValue.Value<price then return false,"insufficient C$ to Appraise" end
             local fired,result=pcall(function() return appraiseFire:InvokeServer() end)
             if not fired then return false,tostring(result) end
-            local dl=os.clock()+2.0
-            repeat task.wait(0.1) until tostring(inventoryController.EquippedItemId)~=prevKey or not alive() or os.clock()>=dl
+            local dl=os.clock()+1.2
+            repeat
+                RunService.Heartbeat:Wait()
+                local curId=inventoryController.EquippedItemId and tostring(inventoryController.EquippedItemId) or nil
+                if curId and curId~=prevKey and type(inv)=="table" and inv[curId] and tostring(inv[curId].name)==fishName then nextKey=curId break end
+                local curEnt=type(inv)=="table" and inv[prevKey]
+                if curEnt and type(curEnt.sub)=="table" then
+                    local ns=curEnt.sub
+                    if ns.Weight~=prevW or ns.Mutation~=prevM or ns.Shiny~=prevS or ns.Sparkling~=prevSp or (ns.Appraised==true and prevAp~=true) then nextKey=prevKey break end
+                end
+            until not alive() or os.clock()>=dl
         else
             if not appraiseUseNpcFallback then return false,"Appraise Anywhere gamepass not owned; enable Moosewood NPC Fallback" end
-            local mlApi=getgenv().SNHubMasterlineML
             if not (mlApi and type(mlApi.appraiseOnceAtNpc)=="function") then return false,"Moosewood Appraiser helper unavailable" end
-            local okN,newKeyOrErr=mlApi.appraiseOnceAtNpc(id,item.name,alive,true)
+            local okN,newKeyOrErr=mlApi.appraiseOnceAtNpc(prevKey,fishName,alive,keepNpcSession~=false)
             if not okN then return false,tostring(newKeyOrErr) end
-            -- Auto-re-equip the newly appraised fish key if server unequipped it so Auto Appraise NEVER stops after 1x!
-            if type(newKeyOrErr)=="string" then
-                local curIdNow=inventoryController and inventoryController.EquippedItemId and tostring(inventoryController.EquippedItemId) or nil
-                if curIdNow~=newKeyOrErr and type(mlApi.equipToolByName)=="function" then
-                    pcall(mlApi.equipToolByName,item.name,newKeyOrErr)
-                end
-            end
+            if type(newKeyOrErr)=="string" then nextKey=newKeyOrErr end
         end
-        local newId,after=equippedAppraiseItem()
-        if not after then
-            local invTbl=dc and dc.InventoryReplicator and dc.InventoryReplicator.Data and dc.InventoryReplicator.Data.Inventory
-            if type(invTbl)=="table" then
-                for k,e in pairs(invTbl) do
-                    if type(e)=="table" and tostring(e.name)==tostring(item.name) and e.sub and e.sub.Favourited~=true then
-                        newId,after=k,e break
-                    end
-                end
-            end
-        end
-        if not after or tostring(after.name)~=tostring(item.name) then return false,"equipped item changed; Appraise stopped" end
+        local newId,after=nextKey,type(inv)=="table" and inv[nextKey] or nil
+        if not after then newId,after=equippedAppraiseItem() end
+        if not after or tostring(after.name)~=fishName then return false,"equipped item changed" end
         local afterTraits=formatFishTraits(after.sub)
-        local afterMutation=tostring(after.sub and after.sub.Mutation or "Normal")
-        if matchesStandaloneTarget(after.sub) then
+        local matched=matchesStandaloneTarget(after.sub)
+        if matched and appraiseAutoFav then
             local fRE=net:FindFirstChild("RE/Backpack/Favourite")
             if fRE then pcall(function() fRE:FireServer(newId,true) end) end
-            return true,"MATCHED: "..beforeTraits.." -> "..afterTraits.." (Favourited!)",true
         end
-        if not (appraiseNeedShiny or appraiseNeedSparkling) then
-            local rodMatch=matchesMissingRodMutation(item.name,afterMutation)
-            if rodMatch then
-                local fRE=net:FindFirstChild("RE/Backpack/Favourite")
-                if fRE then pcall(function() fRE:FireServer(newId,true) end) end
-                return true,"Appraise: "..beforeTraits.." -> "..afterTraits.." (NEEDED by "..rodMatch.."!)",true
-            end
-        end
-        return true,"Appraise: "..beforeTraits.." -> "..afterTraits,false
+        return true,beforeTraits.." -> "..afterTraits,matched,tostring(newId),fishName
     end
-    appraiseCard:CreateButton({Name="Appraise Held Fish",Callback=function()
-        local ok,message,done=appraiseCurrentFish()
+
+    appraiseCard:CreateButton({Name="Appraise Held Fish (1x Instant)",Callback=function()
+        local ok,message,done=appraiseCurrentFish(nil,nil,false)
         appraiseStatus:SetText("Appraise: "..tostring(message))
-        if ok and done then SN:Notify({Title="Mutation Reached",Content=tostring(message),Duration=5}) end
+        if ok and done then SN:Notify({Title="Mutation Reached!",Content=tostring(message),Duration=5}) end
     end})
-    appraiseCard:CreateToggle({Name="Auto Appraise Held Fish",Default=false,Flag="AutoAppraise",Callback=function(on,active)
+
+    appraiseCard:CreateToggle({Name="Super Instant Auto Appraise (Zero-Exit)",Default=false,Flag="AutoAppraise",Callback=function(on,active)
         local mlApi=getgenv().SNHubMasterlineML
         if not on then
             if mlApi and type(mlApi.closeAppraiserSession)=="function" then pcall(mlApi.closeAppraiserSession) end
-            appraiseStatus:SetText("Appraise: OFF")
+            appraiseStatus:SetText("Super Instant Appraise: OFF")
             return
         end
-        if (appraiseTarget=="Select Mutation" or appraiseTarget=="") and not appraiseNeedShiny and not appraiseNeedSparkling and not appraiseStopMissingRod then appraiseStatus:SetText("Appraise: select a target mutation, Shiny, or Sparkling first") local flag=SN.Flags.AutoAppraise if flag then flag:Set(false,true) end return end
-        while active() and alive() do
-            local ok,message,done=appraiseCurrentFish()
-            appraiseStatus:SetText("Appraise: "..tostring(message))
-            if not ok or done then
-                if ok and done then SN:Notify({Title="Appraise Target Reached!",Content=tostring(message),Duration=5}) end
-                break
-            end
-            task.wait(0.04)
+        local _,mutLabels=getSelectedMutationSet()
+        local hasAnyTarget=(#mutLabels>0) or appraiseNeedShiny or appraiseNeedSparkling or appraiseStopMissingRod
+        if not hasAnyTarget then
+            appraiseStatus:SetText("Appraise: pilih Target Mutation, Shiny, atau Sparkling dulu!")
+            if SN.Flags.AutoAppraise then SN.Flags.AutoAppraise:Set(false,true) end
+            return
         end
-        if mlApi and type(mlApi.closeAppraiserSession)=="function" then pcall(mlApi.closeAppraiserSession) end
+        local lockedKey,lockedItem=equippedAppraiseItem()
+        local lockedName=lockedItem and tostring(lockedItem.name) or nil
+        if not (lockedKey and lockedName and library and library.fish and library.fish[lockedName]) then
+            appraiseStatus:SetText("Appraise: pegang dulu ikan yang mau di-appraise!")
+            if SN.Flags.AutoAppraise then SN.Flags.AutoAppraise:Set(false,true) end
+            return
+        end
+        if not (mlApi and type(mlApi.runSuperInstantAppraise)=="function") then
+            appraiseStatus:SetText("Appraise: Super Instant engine unavailable")
+            if SN.Flags.AutoAppraise then SN.Flags.AutoAppraise:Set(false,true) end
+            return
+        end
+        local targetDesc=describeAppraiseTarget()
+        appraiseStatus:SetText(string.format("SUPER INSTANT [%s]: Opening 1x session · Target: %s",lockedName,targetDesc))
+        local okRun,msgRun,totalRolls,totalExits=mlApi.runSuperInstantAppraise({
+            activeFn=active,
+            fishName=lockedName,
+            fishKey=lockedKey,
+            useNpcFallback=appraiseUseNpcFallback,
+            burstMode=(string.find(appraiseSpeedMode,"Ultra Turbo",1,true)~=nil),
+            autoFav=appraiseAutoFav,
+            checkMatch=function(k,entry)
+                if type(entry)~="table" then return false end
+                local sub=type(entry.sub)=="table" and entry.sub or {}
+                if matchesStandaloneTarget(sub) then
+                    return true,"MATCHED ["..lockedName.."]: "..formatFishTraits(sub)..(appraiseAutoFav and " (Favourited!)" or "")
+                end
+                if appraiseStopMissingRod and not (appraiseNeedShiny or appraiseNeedSparkling) then
+                    local rodM=matchesMissingRodMutation(lockedName,tostring(sub.Mutation or ""))
+                    if rodM then
+                        return true,"MATCHED ["..lockedName.."]: "..formatFishTraits(sub).." (Needed by "..rodM..")"
+                    end
+                end
+                return false
+            end,
+            onRoll=function(rolls,rps,exits,entry)
+                local traits=entry and formatFishTraits(entry.sub) or "?"
+                local wt=entry and entry.sub and tonumber(entry.sub.Weight)
+                local wtTxt=wt and string.format(" %.1fkg",wt/10) or ""
+                appraiseStatus:SetText(string.format("SUPER INSTANT #%d (%.1f/s · Exits:%d) [%s]: %s%s · Target: %s",rolls,rps,exits,lockedName,traits,wtTxt,targetDesc))
+            end,
+        })
+        if okRun then
+            appraiseStatus:SetText(string.format("DONE (%d rolls · %d exits): %s",tonumber(totalRolls) or 0,tonumber(totalExits) or 0,tostring(msgRun)))
+            SN:Notify({Title="Super Instant Appraise Hit!",Content=string.format("%s (%d rolls)",tostring(msgRun),tonumber(totalRolls) or 0),Duration=6})
+        else
+            appraiseStatus:SetText("Super Instant Appraise: "..tostring(msgRun))
+        end
         if alive() and SN.Flags.AutoAppraise then SN.Flags.AutoAppraise:Set(false,true) end
     end})
-    appraiseCard:CreateParagraph({Title="Smart Auto Appraise",Content="Supports single Mutation OR Combo targets (Shiny + Mutation, Sparkling + Mutation, Shiny + Sparkling + Mutation). Automatically detects Appraise Anywhere gamepass (986882975) and falls back to Moosewood Appraiser NPC when unowned, tracking the new fish key on every roll!"})
+    getgenv().SNHubInventoryAppraise={
+        getOptions=appraiseMutationOptions,
+        describeTarget=describeAppraiseTarget,
+        matches=matchesStandaloneTarget,
+        equipped=equippedAppraiseItem,
+    }
+    appraiseCard:CreateParagraph({Title="Super Instant Auto Appraise (Zero-Exit)",Content="Membuka dialog Moosewood Appraiser 1x saja lalu menembak langsung Node 7 Choice 1 tanpa keluar dialog (0ms jeda, auto-sembunyikan UI dialog, pin posisi karakter, dan baca Tool.link secara instan). Mendukung kombinasi penuh Shiny + Sparkling + Mutasi pilihan (atau multi-mutasi via Extra Target Mutations) dan otomatis Favourite saat target tercapai!"})
     local crateCard=mobileSupport.tabs.Inventory:CreateSection("Bait Crate",2)
     local crateStatus=crateCard:CreateLabel("Bait Crate: ready")
     local function baitCrateTool()
@@ -18762,7 +18957,28 @@ function ML.verifySolidAnchorPos(anchor,forceFresh)
     return nil
 end
 
+ML.UNDERGROUND_LAND_ANCHORS={
+    {name="Bellona Dry Slate",pos=Vector3.new(-8938.5,-2307.5,342.7)},
+    {name="Bellona Entry Rock",pos=Vector3.new(-8630.0,-2301.5,625.0)},
+    {name="Obsidian Trench Shore",pos=Vector3.new(-1676.9,-12361.8,-52.1)},
+    {name="Volcanic Vents Shore",pos=Vector3.new(-3494.0,-2257.0,3858.0)},
+}
 function ML.nearestLandAnchor(targetPos,skipName)
+    -- If underground (Y < -500), ALWAYS check nearby same-depth underground dry rock anchors FIRST so we never jump to surface islands (e.g. Roslit Bay)!
+    if typeof(targetPos)=="Vector3" and targetPos.Y<-500 then
+        local uSorted={}
+        for _,a in ipairs(ML.UNDERGROUND_LAND_ANCHORS) do
+            if a.name~=skipName then
+                local d3=(a.pos-targetPos).Magnitude
+                if d3<1600 then table.insert(uSorted,{anchor=a,dist=d3}) end
+            end
+        end
+        table.sort(uSorted,function(x,y) return x.dist<y.dist end)
+        for _,entry in ipairs(uSorted) do
+            local solidPos=ML.verifySolidAnchorPos(entry.anchor,false)
+            if solidPos then return {name=entry.anchor.name,pos=solidPos} end
+        end
+    end
     local sorted={}
     for _,a in ipairs(ML.SOLID_LAND_ANCHORS) do
         if a.name~=skipName then
@@ -19376,7 +19592,7 @@ function ML.routeExactZone(zone)
         local c0=player.Character
         local root0=c0 and c0:FindFirstChild("HumanoidRootPart")
         if root0 and (root0.Position-interiorSeed).Magnitude>180 then
-            mobileSupport.navigation.moveRoot(interiorSeed,Vector3.new(-1677.3,-12368.1,-40.0))
+            mobileSupport.navigation.moveRoot(interiorSeed,isObsZone and Vector3.new(-1677.3,-12368.1,-40.0) or zone.Position)
         end
         local dlSeed=os.clock()+2.6
         repeat
@@ -19416,6 +19632,36 @@ function ML.routeExactZone(zone)
                         break
                     end
                 end
+            end
+        end
+    end
+    local isBellonaZone=(string.find(string.lower(tostring(zone.Name or "")),"bellona",1,true)~=nil) or (string.find(string.lower(tostring(zone.Name or "")),"legionnaire lamprey",1,true)~=nil) or (zone.Position.Y<-2100 and zone.Position.Y>-2600 and zone.Position.X<-8200 and zone.Position.X>-9400)
+    if not stand and isBellonaZone then
+        local belShores={
+            {stand=Vector3.new(-8946.1,-2307.5,354.0),water=Vector3.new(-8968.0,-2322.2,332.0)},
+            {stand=Vector3.new(-8938.5,-2307.5,342.7),water=Vector3.new(-8968.0,-2322.2,332.0)},
+            {stand=Vector3.new(-8957.4,-2307.5,361.6),water=Vector3.new(-8970.8,-2322.2,329.3)},
+        }
+        local pFloorB=mobileSupport.navigation.params({zone},false)
+        for _,cand in ipairs(belShores) do
+            safeRequestStream(cand.stand,0.5)
+            local hF=workspace:Raycast(cand.stand+Vector3.new(0,14,0),Vector3.new(0,-35,0),pFloorB)
+            if hF and not mobileSupport.navigation.unsafe(hF) and hF.Normal.Y>=0.65 and hF.Position.Y<-2280 and hF.Position.Y>-2340 then
+                local candStand=hF.Position+Vector3.new(0,mobileSupport.navigation.rootHeight(),0)
+                local wPos=cand.water
+                local dVec=wPos-candStand
+                local maxD=math.max(12,line*0.84)
+                if dVec.Magnitude>maxD then
+                    local horiz=Vector3.new(wPos.X-candStand.X,0,wPos.Z-candStand.Z)
+                    if horiz.Magnitude>0.1 then
+                        local maxH=math.max(6,math.sqrt(math.max(1,maxD*maxD-(wPos.Y-candStand.Y)^2)))
+                        local clampedXZ=Vector3.new(candStand.X,0,candStand.Z)+horiz.Unit*math.min(horiz.Magnitude,maxH)
+                        wPos=Vector3.new(clampedXZ.X,wPos.Y,clampedXZ.Z)
+                    end
+                end
+                stand=candStand
+                water=wPos
+                break
             end
         end
     end
@@ -20264,9 +20510,48 @@ end
 -- dialog exit/re-open, ZERO 4s typewriter wait!).
 -- ============================================================================
 ML._appraiseSessionNode=0
+ML._appraiseUiConn=nil
+ML._appraisePinnedRoot=nil
+function ML.setAppraiserUiHidden(hide)
+    if ML._appraiseUiConn then
+        pcall(function() ML._appraiseUiConn:Disconnect() end)
+        ML._appraiseUiConn=nil
+    end
+    local pg=player:FindFirstChildOfClass("PlayerGui")
+    if hide then
+        if pg then
+            local opts=pg:FindFirstChild("options")
+            if opts and opts:IsA("BillboardGui") then opts.Enabled=false
+            elseif opts and opts:IsA("ScreenGui") then opts.Enabled=false end
+            ML._appraiseUiConn=pg.ChildAdded:Connect(function(ch)
+                if ch.Name=="options" and (ch:IsA("BillboardGui") or ch:IsA("ScreenGui")) then
+                    ch.Enabled=false
+                end
+            end)
+        end
+    else
+        local root=ML._appraisePinnedRoot
+        ML._appraisePinnedRoot=nil
+        if root and root.Parent then pcall(function() root.Anchored=false end) end
+    end
+end
+
 function ML.closeAppraiserSession()
+    local prevNode=ML._appraiseSessionNode
     ML._appraiseSessionNode=0
-    if type(getconnections)=="function" and type(getfenv)=="function" and events and events:FindFirstChild("dialogstart") then
+    ML.setAppraiserUiHidden(false)
+    local dlgRF=net and net:FindFirstChild("RF/DialogInteract")
+    if dlgRF and prevNode and prevNode>0 then
+        local exitChoice=(prevNode==7 and 3) or (prevNode==5 and 4) or (prevNode==1 and 5) or nil
+        if exitChoice then pcall(function() dlgRF:InvokeServer(prevNode,exitChoice) end) end
+    end
+    local c=player.Character
+    local link=c and c:FindFirstChild("dialoglink")
+    if link then pcall(function() link:Destroy() end) end
+    local pg=player:FindFirstChildOfClass("PlayerGui")
+    local opts=pg and pg:FindFirstChild("options")
+    if opts then pcall(function() opts:Destroy() end) end
+    if type(getconnections)=="function" and events and events:FindFirstChild("dialogstart") then
         for _,cn in ipairs(getconnections(events.dialogstart.OnClientEvent)) do
             if cn.Function then
                 local okE,env=pcall(getfenv,cn.Function)
@@ -20276,22 +20561,101 @@ function ML.closeAppraiserSession()
     end
 end
 
-function ML.openAppraiserSession(activeFn)
+function ML.findFishToolByLink(keyStr,itemName)
+    local function scan(container)
+        if not container then return nil end
+        local fallback=nil
+        for _,t in ipairs(container:GetChildren()) do
+            if t:IsA("Tool") then
+                local lv=t:FindFirstChild("link")
+                if lv and lv:IsA("StringValue") and keyStr and tostring(lv.Value)==keyStr then
+                    return t
+                end
+                if not fallback and itemName and t.Name==itemName then
+                    fallback=t
+                end
+            end
+        end
+        return fallback
+    end
+    local c=player.Character
+    local bp=player:FindFirstChildOfClass("Backpack")
+    local inChar=scan(c)
+    if inChar then return inChar,true end
+    local inBp=scan(bp)
+    if inBp then return inBp,false end
+    return nil,false
+end
+
+function ML.ensureHeldAppraiseFish(candKey,itemName)
+    local inv=mlDataCtrl and mlDataCtrl.InventoryReplicator and mlDataCtrl.InventoryReplicator.Data and mlDataCtrl.InventoryReplicator.Data.Inventory
+    local c=player.Character
+    if not (c and type(inv)=="table") then return nil end
+    local keyStr=candKey and tostring(candKey) or nil
+    if not (keyStr and inv[keyStr] and tostring(inv[keyStr].name)==itemName) then
+        local curId=mlInvCtrl and mlInvCtrl.EquippedItemId and tostring(mlInvCtrl.EquippedItemId) or nil
+        if curId and inv[curId] and tostring(inv[curId].name)==itemName then
+            keyStr=curId
+        else
+            for k,e in pairs(inv) do
+                if type(e)=="table" and tostring(e.name)==itemName and (not e.sub or e.sub.Favourited~=true) then
+                    keyStr=tostring(k) break
+                end
+            end
+        end
+    end
+    if not keyStr then return nil end
+    local tool,inChar=ML.findFishToolByLink(keyStr,itemName)
+    if tool and inChar then
+        local lv=tool:FindFirstChild("link")
+        if lv and lv:IsA("StringValue") and lv.Value~="" then return tostring(lv.Value) end
+        return keyStr
+    end
+    local h=c:FindFirstChildOfClass("Humanoid")
+    if tool and h then
+        pcall(function() h:EquipTool(tool) end)
+    else
+        pcall(ML.equipToolByName,itemName,keyStr)
+    end
+    local dl=os.clock()+0.35
+    repeat
+        local t2,inC2=ML.findFishToolByLink(keyStr,itemName)
+        if t2 and inC2 then
+            local lv=t2:FindFirstChild("link")
+            return (lv and lv:IsA("StringValue") and lv.Value~="") and tostring(lv.Value) or keyStr
+        end
+        RunService.Heartbeat:Wait()
+    until os.clock()>=dl or not alive()
+    return keyStr
+end
+
+function ML.openAppraiserSession(activeFn,pinCharacter)
     local appNpc=workspace:FindFirstChild("world") and workspace.world:FindFirstChild("npcs") and workspace.world.npcs:FindFirstChild("Appraiser")
     local appHrp=appNpc and (appNpc:FindFirstChild("HumanoidRootPart") or appNpc.PrimaryPart)
     local appPos=appHrp and appHrp.Position or ML.APPRAISER_POS
     local c=player.Character
     local hrp=c and c:FindFirstChild("HumanoidRootPart")
     if not (c and hrp) then return false,"Character unavailable" end
-    local frontPos=appHrp and (appHrp.Position+appHrp.CFrame.LookVector*3.8+Vector3.new(0,0.4,0)) or (appPos+Vector3.new(-3.8,0.4,0))
-    if not appNpc or (hrp.Position-appPos).Magnitude>6.5 then
-        safeRequestStream(appPos,0.5)
+    local frontPos=appHrp and (appHrp.Position+appHrp.CFrame.LookVector*4.0+Vector3.new(0,0.3,0)) or (appPos+Vector3.new(-4.0,0.3,0))
+    -- Already in an active Appraiser dialog session within range? Reuse immediately (ZERO re-open!)
+    local link=c:FindFirstChild("dialoglink")
+    if appNpc and link and link.Value==appNpc and (hrp.Position-appPos).Magnitude<=9.5 and ML._appraiseSessionNode>0 then
+        if pinCharacter then hrp.Anchored=true ML._appraisePinnedRoot=hrp ML.setAppraiserUiHidden(true) end
+        return true,appNpc
+    end
+    local h=c:FindFirstChildOfClass("Humanoid")
+    if not appNpc or (hrp.Position-appPos).Magnitude>7.0 or (h and h.FloorMaterial==Enum.Material.Air) then
+        hrp.Anchored=false
+        safeRequestStream(appPos,0.6)
         pcall(teleportTo,frontPos,appPos.Y-35)
-        task.wait(0.35)
-        appNpc=workspace:FindFirstChild("world") and workspace.world:FindFirstChild("npcs") and workspace.world.npcs:FindFirstChild("Appraiser")
+        local stDl=os.clock()+1.2
+        repeat
+            task.wait(0.06)
+            appNpc=workspace:FindFirstChild("world") and workspace.world:FindFirstChild("npcs") and workspace.world.npcs:FindFirstChild("Appraiser")
+        until (appNpc and h and h.FloorMaterial~=Enum.Material.Air) or not alive() or os.clock()>=stDl
         appHrp=appNpc and (appNpc:FindFirstChild("HumanoidRootPart") or appNpc.PrimaryPart)
         if appHrp then
-            frontPos=appHrp.Position+appHrp.CFrame.LookVector*3.8+Vector3.new(0,0.4,0)
+            frontPos=appHrp.Position+appHrp.CFrame.LookVector*4.0+Vector3.new(0,0.3,0)
             c:PivotTo(CFrame.lookAt(frontPos,appHrp.Position))
             hrp.AssemblyLinearVelocity=Vector3.zero
             hrp.AssemblyAngularVelocity=Vector3.zero
@@ -20299,14 +20663,15 @@ function ML.openAppraiserSession(activeFn)
         end
     end
     if not appNpc then return false,"Moosewood Appraiser NPC not loaded" end
-    -- Already in an active Appraiser dialog session? Reuse immediately (ZERO re-open!)
-    local link=c:FindFirstChild("dialoglink")
+    link=c:FindFirstChild("dialoglink")
     if link and link.Value==appNpc then
+        if ML._appraiseSessionNode==0 then ML._appraiseSessionNode=1 end
+        if pinCharacter then hrp.Anchored=true ML._appraisePinnedRoot=hrp ML.setAppraiserUiHidden(true) end
         return true,appNpc
     end
     if link and link.Value~=nil and link.Value~=appNpc then
         ML.closeAppraiserSession()
-        task.wait(0.12)
+        task.wait(0.08)
     end
     local pr=appNpc:FindFirstChildWhichIsA("ProximityPrompt",true)
     if not pr then return false,"Appraiser prompt unavailable" end
@@ -20317,33 +20682,40 @@ function ML.openAppraiserSession(activeFn)
     if appHrp then
         c:PivotTo(CFrame.lookAt(frontPos,appHrp.Position))
         hrp.AssemblyLinearVelocity=Vector3.zero
+        local cam=workspace.CurrentCamera
+        if cam then
+            pcall(function() cam.CFrame=CFrame.lookAt(frontPos+Vector3.new(0,2.0,0)-appHrp.CFrame.LookVector*2.5,appHrp.Position+Vector3.new(0,1.0,0)) end)
+        end
+        task.wait(0.12)
     end
+    if pinCharacter then ML.setAppraiserUiHidden(true) end
     local dsEv=events and events:FindFirstChild("dialogstart")
     local opened=false
     local dsConn=dsEv and dsEv.OnClientEvent:Connect(function(_,npcArg)
-        if npcArg==appNpc or tostring(npcArg)=="Appraiser" then opened=true end
+        if npcArg==appNpc or tostring(npcArg)=="Appraiser" or (type(npcArg)=="table" and npcArg.npc==appNpc) then opened=true end
     end)
-    pcall(function() pr:InputHoldBegin() end)
-    task.wait((pr.HoldDuration or 0)+0.15)
-    pcall(function() pr:InputHoldEnd() end)
-    local dl=os.clock()+1.4
+    local VIM=game:GetService("VirtualInputManager")
+    pcall(function() VIM:SendKeyEvent(true,Enum.KeyCode.E,false,game) end)
+    task.wait(0.12)
+    pcall(function() VIM:SendKeyEvent(false,Enum.KeyCode.E,false,game) end)
+    local dl=os.clock()+1.1
     while not opened and not (c:FindFirstChild("dialoglink") and c.dialoglink.Value==appNpc) and os.clock()<dl and alive() and (not activeFn or activeFn()) do
-        task.wait(0.04)
+        RunService.Heartbeat:Wait()
     end
     if not opened and not (c:FindFirstChild("dialoglink") and c.dialoglink.Value==appNpc) then
-        local VIM=game:GetService("VirtualInputManager")
-        pcall(function() VIM:SendKeyEvent(true,Enum.KeyCode.E,false,game) end)
-        task.wait(0.2)
-        pcall(function() VIM:SendKeyEvent(false,Enum.KeyCode.E,false,game) end)
-        local dl2=os.clock()+1.4
+        pcall(function() pr:InputHoldBegin() end)
+        task.wait((pr.HoldDuration or 0)+0.12)
+        pcall(function() pr:InputHoldEnd() end)
+        local dl2=os.clock()+1.1
         while not opened and not (c:FindFirstChild("dialoglink") and c.dialoglink.Value==appNpc) and os.clock()<dl2 and alive() and (not activeFn or activeFn()) do
-            task.wait(0.04)
+            RunService.Heartbeat:Wait()
         end
     end
     if dsConn then pcall(function() dsConn:Disconnect() end) end
     local okLink=opened or (c:FindFirstChild("dialoglink") and c.dialoglink.Value==appNpc)
-    if not okLink then return false,"Appraiser dialog did not open" end
+    if not okLink then ML.setAppraiserUiHidden(false) return false,"Appraiser dialog did not open" end
     ML._appraiseSessionNode=1
+    if pinCharacter then hrp.Anchored=true ML._appraisePinnedRoot=hrp end
     return true,appNpc
 end
 
@@ -20353,42 +20725,69 @@ function ML.appraiseOnceAtNpc(candKey,itemName,activeFn,keepSession)
     local dlgRF=net:FindFirstChild("RF/DialogInteract")
     if not dlgRF then return false,"RF/DialogInteract unavailable" end
 
-    -- Ensure target fish is held in hand right before invoking
-    local curEq=mlInvCtrl and mlInvCtrl.EquippedItemId and tostring(mlInvCtrl.EquippedItemId) or nil
-    if curEq~=tostring(candKey) or not (player.Character and player.Character:FindFirstChild(itemName)) then
-        local tool=ML.equipToolByName(itemName,candKey)
-        if not tool then return false,"Could not equip "..tostring(itemName).." for NPC appraisal" end
-    end
+    local activeKey=ML.ensureHeldAppraiseFish(candKey,itemName)
+    if not activeKey then return false,"Could not equip "..tostring(itemName).." for NPC appraisal" end
 
-    local okOpen,appNpcOrErr=ML.openAppraiserSession(activeFn)
+    local okOpen,appNpcOrErr=ML.openAppraiserSession(activeFn,keepSession~=false)
     if not okOpen then return false,tostring(appNpcOrErr) end
 
-    local prevKey=tostring(mlInvCtrl and mlInvCtrl.EquippedItemId or candKey)
-    local prevSub=inv[prevKey] and inv[prevKey].sub or {}
+    local prevKey=tostring(activeKey)
+    local prevSub=type(inv[prevKey])=="table" and type(inv[prevKey].sub)=="table" and inv[prevKey].sub or {}
     local prevWeight=prevSub.Weight
     local prevMut=prevSub.Mutation
     local prevShiny=prevSub.Shiny
     local prevSpark=prevSub.Sparkling
+    local prevApp=prevSub.Appraised
 
-    -- Instant Remote Appraisal inside persistent dialog session!
-    -- Node 1 Choice 1 ("Can you appraise this fish?") -> Node 3 Choice 1 ("Yes!") -> Node 7 Choice 1 ("Can you appraise it again?")
+    -- Zero-Exit Verified State Machine:
+    -- Node 1(1) -> "preappraise" -> Node 3(1) -> "repeat_success" (Node 7)
+    -- Node 7(1) -> ONE-CALL INSTANT RE-APPRAISE -> stays at Node 7 forever!
+    -- "nofish" / "repeat_fail" -> stays INSIDE session at Node 5 -> re-equip -> Node 5(1) -> Node 3(1) -> Node 7!
     local function doDirectRoll()
         if ML._appraiseSessionNode==7 then
             local ok7,r7=pcall(function() return dlgRF:InvokeServer(7,1) end)
-            if ok7 and r7~=nil and r7~=false and r7~="nofish" then
-                if r7=="preappraise" or r7==3 then
-                    pcall(function() return dlgRF:InvokeServer(3,1) end)
+            if ok7 then
+                if r7=="repeat_success" or r7==true then
+                    ML._appraiseSessionNode=7
+                    return true
+                elseif r7=="preappraise" or r7==3 then
+                    local ok3,r3=pcall(function() return dlgRF:InvokeServer(3,1) end)
+                    if ok3 and (r3=="repeat_success" or r3==true) then ML._appraiseSessionNode=7 return true end
+                elseif r7=="nofish" or r7=="repeat_fail" or r7=="error" then
+                    ML._appraiseSessionNode=5
+                    ML.ensureHeldAppraiseFish(prevKey,itemName)
                 end
-                ML._appraiseSessionNode=7
-                return true
+            end
+        end
+        if ML._appraiseSessionNode==5 then
+            local ok5,r5=pcall(function() return dlgRF:InvokeServer(5,1) end)
+            if ok5 and (r5=="preappraise" or r5==3 or r5==true) then
+                local ok3,r3=pcall(function() return dlgRF:InvokeServer(3,1) end)
+                if ok3 and (r3=="repeat_success" or r3==true or (r3~=false and r3~=nil and r3~="nofish")) then
+                    ML._appraiseSessionNode=7
+                    return true
+                end
             end
         end
         local ok1,r1=pcall(function() return dlgRF:InvokeServer(1,1) end)
-        if ok1 and (r1=="preappraise" or r1==3 or r1==true) then
-            local ok3,r3=pcall(function() return dlgRF:InvokeServer(3,1) end)
-            if ok3 and r3~=nil and r3~=false then
+        if ok1 then
+            if r1=="preappraise" or r1==3 or r1==true then
+                local ok3,r3=pcall(function() return dlgRF:InvokeServer(3,1) end)
+                if ok3 and r3~=nil and r3~=false and r3~="nofish" and r3~="error" then
+                    ML._appraiseSessionNode=7
+                    return true
+                end
+            elseif r1=="repeat_success" then
                 ML._appraiseSessionNode=7
                 return true
+            elseif r1=="nofish" then
+                ML._appraiseSessionNode=5
+                ML.ensureHeldAppraiseFish(prevKey,itemName)
+                local ok5b,r5b=pcall(function() return dlgRF:InvokeServer(5,1) end)
+                if ok5b and (r5b=="preappraise" or r5b==3 or r5b==true) then
+                    local ok3b,r3b=pcall(function() return dlgRF:InvokeServer(3,1) end)
+                    if ok3b and (r3b=="repeat_success" or r3b==true) then ML._appraiseSessionNode=7 return true end
+                end
             end
         end
         return false
@@ -20396,59 +20795,301 @@ function ML.appraiseOnceAtNpc(candKey,itemName,activeFn,keepSession)
 
     local invoked=doDirectRoll()
     if not invoked then
-        -- Session expired or closed by server: re-open cleanly ONCE and retry immediately
         ML.closeAppraiserSession()
-        task.wait(0.1)
-        ML.equipToolByName(itemName,candKey)
-        local okRe,errRe=ML.openAppraiserSession(activeFn)
+        task.wait(0.06)
+        prevKey=ML.ensureHeldAppraiseFish(prevKey,itemName) or prevKey
+        local okRe,errRe=ML.openAppraiserSession(activeFn,keepSession~=false)
         if not okRe then return false,tostring(errRe) end
         invoked=doDirectRoll()
         if not invoked then return false,"Direct Appraiser invoke rejected by server" end
     end
 
-    -- Wait rapidly (30ms polling!) for inventory replication of the appraised fish
-    local dlAfter=os.clock()+1.6
-    local newKey=prevKey
-    local confirmed=false
-    repeat
-        task.wait(0.03)
+    -- Frame-0 replication check (0ms delay if InventoryReplicator already updated before InvokeServer returned!)
+    local function checkUpdated()
         local curId=mlInvCtrl and mlInvCtrl.EquippedItemId and tostring(mlInvCtrl.EquippedItemId) or nil
         if curId and curId~=prevKey and inv[curId] and tostring(inv[curId].name)==itemName then
-            newKey=curId
-            confirmed=true
-            break
+            return true,curId
+        end
+        local heldT,inC=ML.findFishToolByLink(nil,itemName)
+        if heldT and inC then
+            local lv=heldT:FindFirstChild("link")
+            local lk=lv and lv:IsA("StringValue") and tostring(lv.Value) or nil
+            if lk and lk~=prevKey and inv[lk] and tostring(inv[lk].name)==itemName then
+                return true,lk
+            end
         end
         if inv[prevKey]==nil then
-            if curId and inv[curId] and tostring(inv[curId].name)==itemName then
-                newKey=curId confirmed=true break
-            end
+            if curId and inv[curId] and tostring(inv[curId].name)==itemName then return true,curId end
             for k,e in pairs(inv) do
                 if type(e)=="table" and tostring(e.name)==itemName and e.sub and e.sub.Appraised==true and e.sub.Favourited~=true then
-                    newKey=k confirmed=true break
+                    return true,tostring(k)
                 end
             end
-            if confirmed then break end
-        else
-            local ns=inv[prevKey].sub or {}
-            if ns.Weight~=prevWeight or ns.Mutation~=prevMut or ns.Shiny~=prevShiny or ns.Sparkling~=prevSpark or (ns.Appraised==true and prevSub.Appraised~=true) then
-                confirmed=true
-                break
-            end
+            return false,prevKey
         end
-    until os.clock()>=dlAfter or not alive() or (activeFn and not activeFn())
+        local ns=inv[prevKey].sub or {}
+        if ns.Weight~=prevWeight or ns.Mutation~=prevMut or ns.Shiny~=prevShiny or ns.Sparkling~=prevSpark or (ns.Appraised==true and prevApp~=true) then
+            return true,prevKey
+        end
+        return false,prevKey
+    end
 
+    local confirmed,newKey=checkUpdated()
+    if not confirmed then
+        local dlAfter=os.clock()+1.0
+        while not confirmed and os.clock()<dlAfter and alive() and (not activeFn or activeFn()) do
+            RunService.Heartbeat:Wait()
+            confirmed,newKey=checkUpdated()
+        end
+    end
+
+    if confirmed and keepSession~=false then
+        ML.ensureHeldAppraiseFish(newKey,itemName)
+    end
     if keepSession==false then
         ML.closeAppraiserSession()
     end
     if not confirmed then
         return false,"Appraiser did not confirm appraisal change"
     end
-    return true,newKey,inv[newKey]
+    return true,tostring(newKey),inv[newKey]
+end
+
+-- Dedicated Zero-Overhead Super Instant Appraise Loop (used directly by Inventory Tab!)
+-- Opens Moosewood Appraiser ONCE (or uses Appraise Anywhere gamepass), pins HRP, hides dialog UI,
+-- and fires Node 7 Choice 1 continuously with 0ms delay between rolls and 0 exits!
+function ML.runSuperInstantAppraise(opts)
+    local activeFn=opts.activeFn or alive
+    local itemName=tostring(opts.fishName or "")
+    local candKey=tostring(opts.fishKey or "")
+    local checkMatch=opts.checkMatch
+    local onRoll=opts.onRoll
+    local useNpcFallback=opts.useNpcFallback~=false
+    local burstMode=(opts.burstMode==true)
+    local autoFav=(opts.autoFav~=false)
+
+    local inv=mlDataCtrl and mlDataCtrl.InventoryReplicator and mlDataCtrl.InventoryReplicator.Data and mlDataCtrl.InventoryReplicator.Data.Inventory
+    if type(inv)~="table" then return false,"Inventory unavailable" end
+    if itemName=="" or candKey=="" then return false,"Equip the fish you want to appraise first" end
+
+    local appCostRF=net:FindFirstChild("RF/AppraiseAnywhere/GetCost")
+    local appFireRF=net:FindFirstChild("RF/AppraiseAnywhere/Fire")
+    local dlgRF=net:FindFirstChild("RF/DialogInteract")
+    local useAnywhere=ML.ownsAppraiseAnywherePass() and appCostRF~=nil and appFireRF~=nil
+    if useAnywhere then
+        local okC,cVal=pcall(function() return appCostRF:InvokeServer() end)
+        if not (okC and tonumber(cVal)) then useAnywhere=false end
+    end
+    if not useAnywhere and not useNpcFallback then
+        return false,"Appraise Anywhere gamepass not owned; enable Moosewood NPC Fallback"
+    end
+    if not useAnywhere and not dlgRF then
+        return false,"RF/DialogInteract unavailable"
+    end
+
+    candKey=ML.ensureHeldAppraiseFish(candKey,itemName) or candKey
+    local curEntry=inv[candKey]
+    if not curEntry then return false,"Fish not found in inventory" end
+    local matched0,hitMsg0=checkMatch(candKey,curEntry)
+    if matched0 then
+        if autoFav and favRE then pcall(function() favRE:FireServer(candKey,true) end) end
+        return true,hitMsg0 or "Target already matched!",0,0
+    end
+
+    if not useAnywhere then
+        local okO,errO=ML.openAppraiserSession(activeFn,true)
+        if not okO then return false,tostring(errO),0,0 end
+    end
+
+    local rolls,exits,fails,startedAt=0,0,0,os.clock()
+    local finalOk,finalMsg=false,"Stopped"
+
+    local function resolveLatestEntry(prevKey,prevW,prevM,prevS,prevSp,prevAp)
+        local function probe()
+            local curId=mlInvCtrl and mlInvCtrl.EquippedItemId and tostring(mlInvCtrl.EquippedItemId) or nil
+            if curId and curId~=prevKey and inv[curId] and tostring(inv[curId].name)==itemName then
+                return true,curId,inv[curId]
+            end
+            local heldT,inC=ML.findFishToolByLink(nil,itemName)
+            if heldT and inC then
+                local lv=heldT:FindFirstChild("link")
+                local lk=lv and lv:IsA("StringValue") and tostring(lv.Value) or nil
+                if lk and lk~=prevKey and inv[lk] and tostring(inv[lk].name)==itemName then
+                    return true,lk,inv[lk]
+                end
+            end
+            local ent=inv[prevKey]
+            if ent==nil then
+                if curId and inv[curId] and tostring(inv[curId].name)==itemName then return true,curId,inv[curId] end
+                for k,e in pairs(inv) do
+                    if type(e)=="table" and tostring(e.name)==itemName and e.sub and e.sub.Appraised==true and e.sub.Favourited~=true then
+                        return true,tostring(k),e
+                    end
+                end
+                return false,prevKey,nil
+            end
+            local ns=type(ent.sub)=="table" and ent.sub or {}
+            if ns.Weight~=prevW or ns.Mutation~=prevM or ns.Shiny~=prevS or ns.Sparkling~=prevSp or (ns.Appraised==true and prevAp~=true) then
+                return true,prevKey,ent
+            end
+            return false,prevKey,ent
+        end
+        local ch,nk,ne=probe()
+        if ch then return true,nk,ne end
+        local dl=os.clock()+0.75
+        while os.clock()<dl and alive() and activeFn() do
+            RunService.Heartbeat:Wait()
+            ch,nk,ne=probe()
+            if ch then return true,nk,ne end
+        end
+        return false,nk,ne
+    end
+
+    local okLoop,errLoop=xpcall(function()
+        while activeFn() and alive() do
+            if mlCoins()<500 then finalOk,finalMsg=false,"Insufficient C$ to Appraise" break end
+            candKey=ML.ensureHeldAppraiseFish(candKey,itemName) or candKey
+            local ent=inv[candKey]
+            if not ent then finalOk,finalMsg=false,"Held fish removed or changed" break end
+            local mNow,mTxt=checkMatch(candKey,ent)
+            if mNow then
+                if autoFav and favRE then pcall(function() favRE:FireServer(candKey,true) end) end
+                finalOk,finalMsg=true,mTxt or ("MATCHED: "..ML.describeAppraiseEntry(ent))
+                break
+            end
+
+            local pSub=type(ent.sub)=="table" and ent.sub or {}
+            local pW,pM,pS,pSp,pAp=pSub.Weight,pSub.Mutation,pSub.Shiny,pSub.Sparkling,pSub.Appraised
+            local prevKey=candKey
+            local okStep=false
+
+            if useAnywhere then
+                if burstMode then
+                    local doneCount=0
+                    for _=1,2 do
+                        task.spawn(function()
+                            pcall(function() appFireRF:InvokeServer() end)
+                            doneCount+=1
+                        end)
+                    end
+                    local bDl=os.clock()+0.85
+                    while doneCount<2 and os.clock()<bDl and activeFn() and alive() do RunService.Heartbeat:Wait() end
+                    okStep=true
+                    rolls+=2
+                else
+                    local okF=pcall(function() return appFireRF:InvokeServer() end)
+                    if okF then okStep=true rolls+=1 else useAnywhere=false end
+                end
+            else
+                if ML._appraiseSessionNode==7 then
+                    if burstMode then
+                        local gotFail=false
+                        local doneC=0
+                        for _=1,2 do
+                            task.spawn(function()
+                                local ok7,r7=pcall(function() return dlgRF:InvokeServer(7,1) end)
+                                if not (ok7 and (r7=="repeat_success" or r7==true)) then gotFail=true end
+                                doneC+=1
+                            end)
+                        end
+                        local bDl=os.clock()+0.9
+                        while doneC<2 and os.clock()<bDl and activeFn() and alive() do RunService.Heartbeat:Wait() end
+                        if not gotFail then
+                            okStep=true
+                            rolls+=2
+                            ML._appraiseSessionNode=7
+                        else
+                            ML._appraiseSessionNode=5
+                        end
+                    else
+                        local ok7,r7=pcall(function() return dlgRF:InvokeServer(7,1) end)
+                        if ok7 and (r7=="repeat_success" or r7==true) then
+                            okStep=true
+                            rolls+=1
+                            ML._appraiseSessionNode=7
+                        elseif ok7 and (r7=="preappraise" or r7==3) then
+                            local ok3,r3=pcall(function() return dlgRF:InvokeServer(3,1) end)
+                            if ok3 and (r3=="repeat_success" or r3==true) then okStep=true rolls+=1 ML._appraiseSessionNode=7 end
+                        elseif ok7 and (r7=="nofish" or r7=="repeat_fail" or r7=="error") then
+                            ML._appraiseSessionNode=5
+                            candKey=ML.ensureHeldAppraiseFish(candKey,itemName) or candKey
+                        else
+                            ML._appraiseSessionNode=5
+                        end
+                    end
+                end
+                if not okStep and ML._appraiseSessionNode==5 then
+                    local ok5,r5=pcall(function() return dlgRF:InvokeServer(5,1) end)
+                    if ok5 and (r5=="preappraise" or r5==3 or r5==true) then
+                        local ok3,r3=pcall(function() return dlgRF:InvokeServer(3,1) end)
+                        if ok3 and r3~=nil and r3~=false and r3~="nofish" and r3~="error" then
+                            okStep=true
+                            rolls+=1
+                            ML._appraiseSessionNode=7
+                        end
+                    end
+                end
+                if not okStep and ML._appraiseSessionNode<=1 then
+                    local ok1,r1=pcall(function() return dlgRF:InvokeServer(1,1) end)
+                    if ok1 and (r1=="preappraise" or r1==3 or r1==true) then
+                        local ok3,r3=pcall(function() return dlgRF:InvokeServer(3,1) end)
+                        if ok3 and r3~=nil and r3~=false and r3~="nofish" and r3~="error" then
+                            okStep=true
+                            rolls+=1
+                            ML._appraiseSessionNode=7
+                        end
+                    elseif ok1 and r1=="repeat_success" then
+                        okStep=true
+                        rolls+=1
+                        ML._appraiseSessionNode=7
+                    elseif ok1 and r1=="nofish" then
+                        ML._appraiseSessionNode=5
+                        candKey=ML.ensureHeldAppraiseFish(candKey,itemName) or candKey
+                    end
+                end
+                if not okStep then
+                    fails+=1
+                    if fails>=5 then finalOk,finalMsg=false,"Server rejected appraisal session" break end
+                    -- Reopen cleanly ONLY if server dropped session
+                    exits+=1
+                    ML.closeAppraiserSession()
+                    task.wait(0.06)
+                    candKey=ML.ensureHeldAppraiseFish(candKey,itemName) or candKey
+                    local okRe,errRe=ML.openAppraiserSession(activeFn,true)
+                    if not okRe then finalOk,finalMsg=false,tostring(errRe) break end
+                    continue
+                end
+            end
+
+            fails=0
+            local changed,newKey,newEnt=resolveLatestEntry(prevKey,pW,pM,pS,pSp,pAp)
+            if newKey then candKey=tostring(newKey) end
+            newEnt=newEnt or inv[candKey]
+            local rps=rolls/math.max(0.25,os.clock()-startedAt)
+            if type(onRoll)=="function" then
+                pcall(onRoll,rolls,rps,exits,newEnt,candKey)
+            end
+            if newEnt then
+                local hitAfter,hitTxt=checkMatch(candKey,newEnt)
+                if hitAfter then
+                    if autoFav and favRE then pcall(function() favRE:FireServer(candKey,true) end) end
+                    finalOk,finalMsg=true,hitTxt or ("MATCHED: "..ML.describeAppraiseEntry(newEnt))
+                    break
+                end
+            end
+            -- ZERO artificial wait! Loop immediately back into Node 7 Choice 1 on the next frame!
+        end
+    end,function(e) return tostring(e) end)
+
+    if not useAnywhere then ML.closeAppraiserSession() else ML.setAppraiserUiHidden(false) end
+    if not okLoop then return false,"Super Instant Appraise error: "..tostring(errLoop),rolls,exits end
+    return finalOk,finalMsg,rolls,exits
 end
 
 function ML.appraiseForRod(itemName,targetMut,activeFn,state,reqOpts)
-    if (ML.mutationMode or "Auto")=="RodOnly" then return false,"Mutation mode is Swap Matching Mutation Rod Only (Appraiser disabled)" end
-    if not ML.autoAppraise then return false,"Auto Appraise disabled" end
+    local forceAllow=type(reqOpts)=="table" and reqOpts.allowEvenIfMlOff==true
+    if not forceAllow and (ML.mutationMode or "Auto")=="RodOnly" then return false,"Mutation mode is Swap Matching Mutation Rod Only (Appraiser disabled)" end
+    if not forceAllow and not ML.autoAppraise then return false,"Auto Appraise disabled" end
     local inv=mlDataCtrl and mlDataCtrl.InventoryReplicator and mlDataCtrl.InventoryReplicator.Data and mlDataCtrl.InventoryReplicator.Data.Inventory
     if type(inv)~="table" then return false,"Inventory unavailable" end
     local req=ML.parseAppraiseRequirement(targetMut,reqOpts)
@@ -20562,12 +21203,17 @@ function ML.appraiseForRod(itemName,targetMut,activeFn,state,reqOpts)
         end
 
         rolls+=1
-        local rps=rolls/math.max(0.5,os.clock()-startedAt)
+        local rps=rolls/math.max(0.35,os.clock()-startedAt)
         mlStatus:SetText(string.format("Masterline [Instant Appraise %s]: roll %d/%d (%.1f/s) · target [%s] · now [%s]",itemName,rolls,maxRolls,rps,reqLabel,curDesc))
         mlUpdateWork("Stage 2 · Instant Appraiser","Instant Appraising: "..itemName,string.format("Target: %s | Now: %s | Roll %d/%d (%.1f/s)",reqLabel,curDesc,rolls,maxRolls,rps),(useAnywhere and "Appraise Anywhere (Instant)" or "Moosewood Appraiser (Persistent Session · Zero Exit)"))
+        if type(reqOpts)=="table" and type(reqOpts.onProgress)=="function" then
+            pcall(reqOpts.onProgress,rolls,maxRolls,rps,curDesc,reqLabel)
+        end
 
         if useAnywhere then
             local prevKey=candKey
+            local prevSub=type(inv[prevKey])=="table" and type(inv[prevKey].sub)=="table" and inv[prevKey].sub or {}
+            local prevW,prevM,prevS,prevSp=prevSub.Weight,prevSub.Mutation,prevSub.Shiny,prevSub.Sparkling
             local curIdPre=mlInvCtrl and mlInvCtrl.EquippedItemId and tostring(mlInvCtrl.EquippedItemId) or nil
             if curIdPre~=candKey then ML.equipToolByName(itemName,candKey) end
             local okF=pcall(function() return appFireRF:InvokeServer() end)
@@ -20576,10 +21222,15 @@ function ML.appraiseForRod(itemName,targetMut,activeFn,state,reqOpts)
             else
                 local dl=os.clock()+1.5
                 repeat
-                    task.wait(0.03)
+                    task.wait(0.02)
                     local curId=mlInvCtrl and mlInvCtrl.EquippedItemId and tostring(mlInvCtrl.EquippedItemId) or nil
                     if curId and curId~=prevKey and inv[curId] and tostring(inv[curId].name)==itemName then
                         candKey=curId break
+                    end
+                    local ce=inv[prevKey]
+                    if ce and type(ce.sub)=="table" then
+                        local ns=ce.sub
+                        if ns.Weight~=prevW or ns.Mutation~=prevM or ns.Shiny~=prevS or ns.Sparkling~=prevSp then break end
                     end
                 until os.clock()>=dl or not (activeFn() and alive())
                 if candKey==prevKey and inv[prevKey] and not (inv[prevKey].sub and inv[prevKey].sub.Appraised) then
@@ -20592,14 +21243,14 @@ function ML.appraiseForRod(itemName,targetMut,activeFn,state,reqOpts)
             if okN and type(newKeyOrErr)=="string" then
                 candKey=newKeyOrErr
                 consecutiveFails=0
-                task.wait(0.03)
+                task.wait(0.01)
             else
                 consecutiveFails+=1
                 if consecutiveFails>=4 then
                     finalOk,finalMsg=false,"Moosewood Instant Appraiser failed: "..tostring(newKeyOrErr)
                     break
                 end
-                task.wait(0.25)
+                task.wait(0.15)
             end
         end
     end
@@ -26913,30 +27564,65 @@ local okAL,errAL=pcall(function()
         local deadline=os.clock()+0.6
         repeat task.wait(0.1) until not alive() or os.clock()>deadline
     end
-    function AL.bellonaGuardStep(activeFn)
-        local ml=getML()
-        local bs=bellonaState()
-        local needs=false
-        for _,id in ipairs({"Guard1","Guard2","Guard3"}) do
-            if not (bs.RoyalGuards or {})[id] then
-                local q=questShared:GetState(player,"Bellona_"..id)
-                if id=="Guard1" then needs=needs or q==3 or (q==1 and workspace:GetAttribute("WarSurgeActive")~=nil)
-                elseif id=="Guard3" then needs=needs or ((tonumber(bs.SwordsPlaced) or 0)>=5 and ml.countItem("Royal Helmet")>0)
-                else
-                    needs=needs or q==1 or q==3
-                    for _,name in ipairs({"Cracked Aegis Shard","Shattered Aegis Shard","Sunken Aegis Shard","Bloodied Aegis Shard","Legionnaire Aegis Shard"}) do needs=needs or ml.countItem(name)>0 end
+    AL._guardCooldown=AL._guardCooldown or {}
+    AL._lastBellonaShardCount=0
+    local BELLONA_SHARDS={"Cracked Aegis Shard","Shattered Aegis Shard","Sunken Aegis Shard","Bloodied Aegis Shard","Legionnaire Aegis Shard"}
+    local function countBellonaShards(ml)
+        local n=0
+        for _,name in ipairs(BELLONA_SHARDS) do n+=(ml.countItem(name) or 0) end
+        return n
+    end
+    local function isBellonaEventOrHuntLive()
+        if workspace:GetAttribute("WarSurgeActive")~=nil then return true end
+        local folder=mobileSupport.getFishingZones()
+        if folder then
+            for _,z in ipairs(folder:GetChildren()) do
+                if z:IsA("BasePart") then
+                    local ln=string.lower(z.Name)
+                    if ln:find("warsurge",1,true) or ln:find("legionnaire lamprey",1,true) then return true end
                 end
             end
         end
-        if not needs then return false end
+        return false
+    end
+    function AL.bellonaGuardStep(activeFn)
+        local ml=getML()
+        local bs=bellonaState()
+        local now=os.clock()
+        local shardNow=countBellonaShards(ml)
+        if shardNow>(AL._lastBellonaShardCount or 0) then
+            AL._guardCooldown.Guard2=0
+        end
+        AL._lastBellonaShardCount=shardNow
+
+        local eligible={}
+        for _,id in ipairs({"Guard1","Guard2","Guard3"}) do
+            if not (bs.RoyalGuards or {})[id] and now>=(AL._guardCooldown[id] or 0) then
+                local q=questShared:GetState(player,"Bellona_"..id)
+                local ready=false
+                if id=="Guard1" then
+                    ready=(q==3) or (q==1 and workspace:GetAttribute("WarSurgeActive")~=nil)
+                elseif id=="Guard3" then
+                    ready=((tonumber(bs.SwordsPlaced) or 0)>=5 and ml.countItem("Royal Helmet")>0)
+                else
+                    ready=(q==1) or (q==3) or (shardNow>0)
+                end
+                if ready then eligible[id]=true end
+            end
+        end
+        if next(eligible)==nil then return false end
+
+        -- Only stop fishing when an eligible guard is genuinely ready & off cooldown!
         ml.stopFishingAndSell(true)
         local changed=false
+        local lastWhy=nil
         for _,seed in ipairs({Vector3.new(-9000,-2360,950),Vector3.new(-8990,-2290,220),Vector3.new(-8630,-2345,625)}) do
             if not (activeFn() and alive()) then return changed,"Stopped" end
+            if next(eligible)==nil then break end
             AL.streamAt(seed)
             for _,guard in ipairs(AL.liveTagged("BellonaRoyalGuard")) do
                 local id=guard:GetAttribute("GuardId")
-                if guard:GetAttribute("State")~="Default" or (bellonaState().RoyalGuards or {})[id] then continue end
+                if not eligible[id] or guard:GetAttribute("State")~="Default" or (bellonaState().RoyalGuards or {})[id] then continue end
                 for _=1,6 do
                     if not (activeFn() and alive()) then return changed,"Stopped" end
                     local qid="Bellona_"..tostring(id)
@@ -26948,7 +27634,7 @@ local okAL,errAL=pcall(function()
                         if (tonumber(bellonaState().SwordsPlaced) or 0)<5 or ml.countItem("Royal Helmet")==0 then break end
                         tool="Royal Helmet"
                     elseif id=="Guard2" then
-                        for _,name in ipairs({"Cracked Aegis Shard","Shattered Aegis Shard","Sunken Aegis Shard","Bloodied Aegis Shard","Legionnaire Aegis Shard"}) do if ml.countItem(name)>0 then tool=name break end end
+                        for _,name in ipairs(BELLONA_SHARDS) do if ml.countItem(name)>0 then tool=name break end end
                         if not tool and q~=1 and q~=3 then break end
                     else break end
                     local beforeCount=tonumber(ml.readLegacyPath("Cache.Bellona_Guard2_Fragments")) or 0
@@ -26956,7 +27642,11 @@ local okAL,errAL=pcall(function()
                     local beforeDone=(bellonaState().RoyalGuards or {})[id]==true
                     alSetAction("Wrath of Olympus","Bellona · "..tostring(id),tool and ("Holding "..tool.." and waiting for confirmed delivery") or "Requesting the native guard quest")
                     local ok,why=AL.nativePrompt(guard:FindFirstChildWhichIsA("ProximityPrompt",true),tool,activeFn)
-                    if not ok then return changed,why end
+                    if not ok then
+                        AL._guardCooldown[id]=os.clock()+25
+                        lastWhy=why
+                        break
+                    end
                     local deadline=os.clock()+2.5
                     local advanced=false
                     repeat
@@ -26965,23 +27655,47 @@ local okAL,errAL=pcall(function()
                             or (tonumber(ml.readLegacyPath("Cache.Bellona_Guard2_Fragments")) or 0)>beforeCount
                             or (tool and ml.countItem(tool)<beforeHeld)
                     until advanced or not activeFn() or os.clock()>deadline
-                    if not advanced then return changed,"Guard did not confirm progress; retrying after its prerequisites change" end
+                    if not advanced then
+                        AL._guardCooldown[id]=os.clock()+30
+                        lastWhy="Guard "..tostring(id).." cooldown (resuming Bellona fishing)"
+                        break
+                    end
                     changed=true
-                    if (bellonaState().RoyalGuards or {})[id] then break end
+                    if (bellonaState().RoyalGuards or {})[id] then eligible[id]=nil break end
                 end
+                eligible[id]=nil
             end
         end
-        return changed
+        return changed,lastWhy
     end
     function AL.runBellonaItems(activeFn,state)
         local ml=getML()
         if readPdr("WrathOfOlympus.DivineSealsBroken.Bellona")==true then return true,"Bellona seal already confirmed" end
-        ml.stopFishingAndSell(true)
-        AL.streamAt(Vector3.new(-8630,-2345,625))
-        if not safeTpPos(Vector3.new(-8630,-2345,625)) then
-            local trOk=AL.travel("Bellona's Frenzy of War",activeFn)
-            if not trOk and not safeTpPos(Vector3.new(-8630,-2345,625)) then return false,"Bellona dry entrance did not stream" end
+        local bs0=bellonaState()
+        local needSwords=countTblTrue(bs0.SwordsCollected)<5
+        local needPlace=(tonumber(bs0.SwordsPlaced) or 0)<5 and (needSwords or ml.countItem("Bellona Sword")>0)
+        local needHelmet=(not bs0.HelmetCollected) and ((tonumber(bs0.SwordsPlaced) or 0)>=5 or needPlace)
+        local needGround=not ((bs0.ShieldFragments or {}).Ground1 and (bs0.ShieldFragments or {}).Ground2)
+        local BELLONA_CENTER=Vector3.new(-8850,-2340,620)
+
+        -- Only run ground item collection passes if those items are STILL uncollected!
+        if needSwords or needPlace or needHelmet or needGround then
+            ml.stopFishingAndSell(true)
+            AL.streamAt(Vector3.new(-8630,-2345,625))
+            if not safeTpPos(Vector3.new(-8630,-2345,625)) then
+                local trOk=AL.travel("Bellona's Frenzy of War",activeFn)
+                if not trOk and not safeTpPos(Vector3.new(-8630,-2345,625)) then return false,"Bellona dry entrance did not stream" end
+            end
+        else
+            -- Already collected all ground items: ensure we are streamed inside Bellona without wasting time on empty spots!
+            local hrp0=player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+            if not hrp0 or (hrp0.Position-BELLONA_CENTER).Magnitude>1400 then
+                ml.stopFishingAndSell(true)
+                AL.streamAt(Vector3.new(-8630,-2345,625))
+                if not safeTpPos(Vector3.new(-8630,-2345,625)) then pcall(AL.travel,"Bellona's Frenzy of War",activeFn) end
+            end
         end
+
         local blockers={}
         local function act(tag,tool,filter)
             local count=0
@@ -26997,79 +27711,138 @@ local okAL,errAL=pcall(function()
             end
             return count
         end
-        alSetAction("Wrath of Olympus","Bellona · Swords","Collecting only swords not yet confirmed by the server")
-        for _,seed in ipairs({Vector3.new(-8955,-2288,105),Vector3.new(-8936,-2345,800),Vector3.new(-8920,-2315,960),Vector3.new(-8487,-2363,543),Vector3.new(-8705,-2340,910)}) do
-            if not (activeFn() and alive()) then return false,"Stopped" end
-            if countTblTrue(bellonaState().SwordsCollected)>=5 then break end
-            AL.streamAt(seed)
-            pcall(safeTpPos,seed)
-            task.wait(0.25)
-            act("BellonaMisplacedSword",nil,function(v) return not (bellonaState().SwordsCollected or {})[v:GetAttribute("SwordId")] end)
+        if needSwords then
+            alSetAction("Wrath of Olympus","Bellona · Swords","Collecting only swords not yet confirmed by the server")
+            for _,seed in ipairs({Vector3.new(-8955,-2288,105),Vector3.new(-8936,-2345,800),Vector3.new(-8920,-2315,960),Vector3.new(-8487,-2363,543),Vector3.new(-8705,-2340,910)}) do
+                if not (activeFn() and alive()) then return false,"Stopped" end
+                if countTblTrue(bellonaState().SwordsCollected)>=5 then break end
+                AL.streamAt(seed)
+                pcall(safeTpPos,seed)
+                task.wait(0.25)
+                act("BellonaMisplacedSword",nil,function(v) return not (bellonaState().SwordsCollected or {})[v:GetAttribute("SwordId")] end)
+            end
         end
-        alSetAction("Wrath of Olympus","Bellona · Weapon Rack","Equipping each Bellona Sword before placing it")
-        AL.streamAt(Vector3.new(-8565,-2336,691))
-        pcall(safeTpPos,Vector3.new(-8565,-2336,691))
-        for _=1,5 do
-            if not (activeFn() and alive()) then return false,"Stopped" end
-            local before=tonumber(bellonaState().SwordsPlaced) or 0
-            if before>=5 or ml.countItem("Bellona Sword")==0 then break end
-            local n=act("BellonaWeaponRack","Bellona Sword")
-            local deadline=os.clock()+2
-            repeat task.wait(0.1) until (tonumber(bellonaState().SwordsPlaced) or 0)>before or not activeFn() or os.clock()>deadline
-            if n==0 or (tonumber(bellonaState().SwordsPlaced) or 0)<=before then blockers[#blockers+1]="Server did not confirm the sword placement" break end
+        if needPlace then
+            alSetAction("Wrath of Olympus","Bellona · Weapon Rack","Equipping each Bellona Sword before placing it")
+            AL.streamAt(Vector3.new(-8565,-2336,691))
+            pcall(safeTpPos,Vector3.new(-8565,-2336,691))
+            for _=1,5 do
+                if not (activeFn() and alive()) then return false,"Stopped" end
+                local before=tonumber(bellonaState().SwordsPlaced) or 0
+                if before>=5 or ml.countItem("Bellona Sword")==0 then break end
+                local n=act("BellonaWeaponRack","Bellona Sword")
+                local deadline=os.clock()+2
+                repeat task.wait(0.1) until (tonumber(bellonaState().SwordsPlaced) or 0)>before or not activeFn() or os.clock()>deadline
+                if n==0 or (tonumber(bellonaState().SwordsPlaced) or 0)<=before then blockers[#blockers+1]="Server did not confirm the sword placement" break end
+            end
         end
         if (tonumber(bellonaState().SwordsPlaced) or 0)>=5 and not bellonaState().HelmetCollected then
             AL.streamAt(Vector3.new(-8475,-2362,729))
             pcall(safeTpPos,Vector3.new(-8475,-2362,729))
             act("BellonaHelmet")
         end
-        alSetAction("Wrath of Olympus","Bellona · Shield","Collecting the two ground fragments before fishing for the remaining three")
-        for _,seed in ipairs({Vector3.new(-8742,-2362,691),Vector3.new(-9040,-2340,1050)}) do
-            if not (activeFn() and alive()) then return false,"Stopped" end
-            AL.streamAt(seed)
-            pcall(safeTpPos,seed)
-            task.wait(0.2)
-            act("BellonaShieldFragment",nil,function(v) return not (bellonaState().ShieldFragments or {})[v:GetAttribute("FragmentId")] end)
+        if needGround then
+            alSetAction("Wrath of Olympus","Bellona · Shield","Collecting the two ground fragments before fishing for the remaining three")
+            for _,seed in ipairs({Vector3.new(-8742,-2362,691),Vector3.new(-9040,-2340,1050)}) do
+                if not (activeFn() and alive()) then return false,"Stopped" end
+                AL.streamAt(seed)
+                pcall(safeTpPos,seed)
+                task.wait(0.2)
+                act("BellonaShieldFragment",nil,function(v) return not (bellonaState().ShieldFragments or {})[v:GetAttribute("FragmentId")] end)
+            end
         end
         local _,guardWhy=AL.bellonaGuardStep(activeFn)
         if guardWhy then blockers[#blockers+1]=guardWhy end
         if readPdr("WrathOfOlympus.DivineSealsBroken.Bellona")==true then return true,"Server confirmed the Bellona seal" end
+
+        local function findBellonaLampreyZone()
+            local folder=mobileSupport.getFishingZones()
+            if not folder then return nil end
+            for _,z in ipairs(folder:GetChildren()) do
+                if z:IsA("BasePart") and string.find(string.lower(z.Name),"legionnaire lamprey",1,true) then return z end
+            end
+            return nil
+        end
+
         local bs=bellonaState()
         local fishing=false
-        local targetKey
-        local deadline=os.clock()+180
+        local targetKey=nil
+        local deadline=os.clock()+240
         while activeFn() and alive() and os.clock()<deadline do
             bs=bellonaState()
             if readPdr("WrathOfOlympus.DivineSealsBroken.Bellona")==true then ml.stopFishingAndSell(true) return true,"Server confirmed the Bellona seal" end
+            -- Keep extending deadline while War Surge or Legionnaire Lamprey Hunt is LIVE so we NEVER abandon Bellona mid-event!
+            local warLive=isBellonaEventOrHuntLive()
+            if warLive then deadline=math.max(deadline,os.clock()+60) end
+
             local liveReel=reelController and reelController.ActiveReel
-            local lamprey=getML().findNeededLiveHunt({missingFish={{name="Legionnaire Lamprey"}}})
-            if mobileSupport.isGodFight(liveReel) or lamprey then return AL.runGodLayer("Bellona",activeFn,state) end
-            local missing={}
-            for _,id in ipairs({"Fishing","WarSurge","Lamprey"}) do if not (bs.ShieldFragments or {})[id] then missing[#missing+1]=id end end
+            if mobileSupport.isGodFight(liveReel) then
+                return AL.runGodLayer("Bellona",activeFn,state)
+            end
+
+            -- Deliver any newly collected shard / ready guard (strict cooldown prevents stopping fishing every tick!)
             local changed,why=AL.bellonaGuardStep(activeFn)
-            if changed or why then fishing=false end
+            if changed then fishing=false targetKey=nil end
             if why then blockers[#blockers+1]=why end
             if not (activeFn() and alive()) then break end
+
             bs=bellonaState()
-            if #missing==0 and (bs.RoyalGuards or {}).Guard1 and (bs.RoyalGuards or {}).Guard2 then break end
-            local target=(#missing==1 and missing[1]=="Lamprey") and {"Legionnaire Lamprey"} or {}
-            local nextKey=target[1] or "Native Bellona drops"
-            if not fishing or targetKey~=nextKey then
-                local ok,why=ml.startFishingAt(target,{"Bellona's Frenzy of War"},false,state,activeFn)
-                if not ok then ml.stopFishingAndSell(true) return false,"Bellona fishing prerequisite: "..tostring(why) end
-                fishing=true targetKey=nextKey
+            local allGuardsDone=(bs.RoyalGuards or {}).Guard1 and (bs.RoyalGuards or {}).Guard2 and (bs.RoyalGuards or {}).Guard3
+            local missing={}
+            for _,id in ipairs({"Fishing","WarSurge","Lamprey"}) do if not (bs.ShieldFragments or {})[id] then missing[#missing+1]=id end end
+
+            -- Only jump into runGodLayer once ALL 3 Royal Guards are done (so Guard2's Lamprey shard is delivered first!)
+            if allGuardsDone then
+                return AL.runGodLayer("Bellona",activeFn,state)
             end
+            if #missing==0 and (bs.RoyalGuards or {}).Guard1 and (bs.RoyalGuards or {}).Guard2 then break end
+
+            -- Stay strictly inside Bellona: if Lamprey Hunt is live (especially when Lamprey shard is missing), fish directly at Lamprey Hunt pool inside Bellona!
+            local lampreyZ=findBellonaLampreyZone()
+            local wantZoneName=(lampreyZ and ((bs.ShieldFragments or {}).Lamprey~=true or #missing==1)) and lampreyZ.Name or "Bellona's Frenzy of War"
+            local target=(lampreyZ and wantZoneName==lampreyZ.Name) and {"Legionnaire Lamprey"} or {}
+            local nextKey=wantZoneName.."|"..(target[1] or "Bellona")
+
+            -- Guard against accidental drift outside Bellona (NEVER drift to Roslit Bay!)
+            local hrp=player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+            if fishing and hrp and (hrp.Position-BELLONA_CENTER).Magnitude>1500 then
+                fishing=false
+                targetKey=nil
+            end
+
+            if not fishing or targetKey~=nextKey then
+                local ok,startWhy=ml.startFishingAt(target,{wantZoneName},false,state,activeFn,{skipWeather=true})
+                if not ok and wantZoneName~="Bellona's Frenzy of War" then
+                    ok,startWhy=ml.startFishingAt({},{"Bellona's Frenzy of War"},false,state,activeFn,{skipWeather=true})
+                end
+                if not ok then
+                    alSetAction("Wrath of Olympus","Bellona · Retry","Re-routing to Bellona dry shore ("..tostring(startWhy)..")...")
+                    AL.streamAt(Vector3.new(-8630,-2345,625))
+                    pcall(safeTpPos,Vector3.new(-8630,-2345,625))
+                    task.wait(1.5)
+                    continue
+                end
+                fishing=true
+                targetKey=nextKey
+            else
+                -- Guarantee Auto Fishing stays continuously ON inside Bellona!
+                if autoFishingToggle and not autoFishingToggle:Get() and not hubState.purchaseBusy and not ml.anchorCastBusy then
+                    equipRod()
+                    task.spawn(function() autoFishingToggle:Set(true) end)
+                end
+            end
+
             local war=workspace:GetAttribute("WarSurgeActive")~=nil
             local perfect=tonumber(ml.readLegacyPath("Cache.Bellona_Guard1_PerfectCatches")) or 0
             local delivered=tonumber(ml.readLegacyPath("Cache.Bellona_Guard2_Fragments")) or 0
-            alSetAction("Wrath of Olympus","Bellona · Fishing",string.format("Fishing on verified ground · shield %d/5 · War Surge %s · perfect catches %d/5 · remaining drops: %s",delivered,war and "ACTIVE" or "waiting for server event",perfect,table.concat(missing,", ")))
+            alSetAction("Wrath of Olympus","Bellona · Fishing",string.format("Locked in Bellona (%s) · shield %d/5 · War Surge %s · Lamprey %s · perfect %d/5 · missing: %s",wantZoneName,delivered,war and "ACTIVE" or "waiting",lampreyZ and "LIVE" or "waiting",perfect,#missing>0 and table.concat(missing,", ") or "turn-in"))
             ml.checkOxygenAndSafety(activeFn,"Bellona's Frenzy of War")
             ml.fishingWatchdogTick(activeFn,"Bellona's Frenzy of War")
-            task.wait(1)
+            task.wait(0.8)
         end
-        ml.stopFishingAndSell(true)
+        if not activeFn() or not alive() then ml.stopFishingAndSell(true) end
         bs=bellonaState()
-        return readPdr("WrathOfOlympus.DivineSealsBroken.Bellona")==true,string.format("Server confirmed swords %d/5, rack %d/5, fragments %d/5, helmet %s. %s",countTblTrue(bs.SwordsCollected),tonumber(bs.SwordsPlaced) or 0,countTblTrue(bs.ShieldFragments),tostring(bs.HelmetCollected==true),#blockers>0 and blockers[1] or "Remaining guard / War Surge / Lamprey prerequisites will resume on the next pass")
+        return readPdr("WrathOfOlympus.DivineSealsBroken.Bellona")==true,string.format("Bellona progress: swords %d/5, rack %d/5, fragments %d/5, helmet %s. %s",countTblTrue(bs.SwordsCollected),tonumber(bs.SwordsPlaced) or 0,countTblTrue(bs.ShieldFragments),tostring(bs.HelmetCollected==true),#blockers>0 and blockers[#blockers] or "Continuing Bellona on next cycle")
     end
 
     -- A step advances only when replicated quest/door data confirms it.
@@ -27197,38 +27970,58 @@ local okAL,errAL=pcall(function()
                     if z:IsA("BasePart") and z.Name:lower():gsub("[^%w]",""):find(key,1,true) then liveHunt=z return z end
                 end
             end
-            local deadline=os.clock()+150
-            local wanted={missingFish={{name=spec.fish}}}
+            local deadline=os.clock()+240
+            local lastReEnableAt=0
             while active() and alive() and os.clock()<deadline do
                 if readPdr(seal)==true then return true,god.." seal confirmed by the server" end
+                local hunt=currentHunt()
+                local evLive=(workspace:GetAttribute(spec.event.."Active")~=nil) or (hunt~=nil)
+                if evLive then deadline=math.max(deadline,os.clock()+60) end
                 local reel=reelController and reelController.ActiveReel
                 if mobileSupport.isGodFight(reel) then
-                    sawFight=true mobileSupport.godFightTick(reel)
+                    sawFight=true
+                    deadline=math.max(deadline,os.clock()+60)
+                    mobileSupport.godFightTick(reel)
                     alSetAction("Wrath of Olympus",god.." · Native Survival","Dodging native attacks; waiting for the game's survival timer and seal confirmation")
                 elseif caughtAt and os.clock()-caughtAt<8 then
                     task.wait(.15)
                 elseif sawFight then
                     return false,"Survival ended; the server has not confirmed "..god.."'s seal yet"
                 else
-                    local hunt=currentHunt()
+                    -- For Bellona, if Guard2 still needs a newly dropped Aegis Shard during Lamprey Hunt, deliver it cleanly!
+                    if god=="Bellona" and not (bellonaState().RoyalGuards or {}).Guard2 and countBellonaShards(a)>0 then
+                        local chG=AL.bellonaGuardStep(active)
+                        if chG then started=false targetKey=nil end
+                    end
                     local nextKey=hunt and hunt.Name or spec.location
                     if not started or nextKey~=targetKey then
-                        local got,msg=a.startFishingAt(hunt and {spec.fish} or {},{nextKey},false,state,active)
-                        if not got then return false,msg end
+                        local got,msg=a.startFishingAt(hunt and {spec.fish} or {},{nextKey},false,state,active,{skipWeather=true})
+                        if not got and nextKey~=spec.location then
+                            got,msg=a.startFishingAt({},{spec.location},false,state,active,{skipWeather=true})
+                        end
+                        if not got then
+                            alSetAction("Wrath of Olympus",god.." · Retry","Re-routing to "..spec.location.." ("..tostring(msg)..")")
+                            task.wait(1.5)
+                            continue
+                        end
                         started=true targetKey=nextKey
+                    elseif autoFishingToggle and not autoFishingToggle:Get() and not hubState.purchaseBusy and not a.anchorCastBusy and os.clock()-lastReEnableAt>=1.5 then
+                        lastReEnableAt=os.clock()
+                        equipRod()
+                        task.spawn(function() autoFishingToggle:Set(true) end)
                     end
                     local current=rod()
                     local chosen=current and current.Name or "-"
-                    alSetAction("Wrath of Olympus",god.." · "..spec.event,"Fishing with "..chosen.."; looking for "..spec.fish.." and its native survival phase")
+                    alSetAction("Wrath of Olympus",god.." · "..spec.event,string.format("Fishing @ %s with %s · %s %s",tostring(targetKey),chosen,spec.event,evLive and "LIVE" or "waiting"))
                     if a.countItem(spec.fish)>baseline then caughtAt=caughtAt or os.clock() end
                     a.checkOxygenAndSafety(active,spec.location) a.fishingWatchdogTick(active,spec.location)
                 end
-                task.wait(.1)
+                task.wait(.15)
             end
             return false,"Waiting for native "..spec.event.." / "..spec.fish.." progression"
         end,function(err) return tostring(err) end)
         if support then support.disturbanceContext=prior support.requiredRod=priorRod support.keepEquippedRod=priorKeep end
-        a.stopFishingAndSell(true)
+        if not active() or not alive() or (ok and complete) then a.stopFishingAndSell(true) end
         if not ok then return false,complete end
         return complete,why
     end
@@ -27942,34 +28735,66 @@ local okAL,errAL=pcall(function()
         return true,"not a gated layer"
     end
 
+    local function hasActiveOlympusGodEvent(st)
+        if not (st and st.olympus) then return false end
+        local o=st.olympus
+        local folder=mobileSupport.getFishingZones()
+        local function huntExists(kw)
+            if not folder then return false end
+            for _,z in ipairs(folder:GetChildren()) do
+                if z:IsA("BasePart") and string.find(string.lower(z.Name),kw,1,true) then return true end
+            end
+            return false
+        end
+        if not o.bellona and (workspace:GetAttribute("WarSurgeActive")~=nil or huntExists("warsurge") or huntExists("legionnaire lamprey")) then return true,"Bellona" end
+        if o.bellona and not o.apollo and (workspace:GetAttribute("SolarChorusActive")~=nil or huntExists("helios sunray")) then return true,"Apollo" end
+        if o.apollo and not o.poseidon and (workspace:GetAttribute("StormFloodActive")~=nil or huntExists("tidecrasher archon")) then return true,"Poseidon" end
+        if o.poseidon and not o.zeus and (workspace:GetAttribute("DivineStormActive")~=nil or huntExists("kerauno wyrm")) then return true,"Zeus" end
+        if o.zeus and not o.hades and (workspace:GetAttribute("SoulScourgeActive")~=nil or huntExists("styx angler")) then return true,"Hades" end
+        return false,nil
+    end
+
     local function runLayerChain(chainName,activeFn,state)
         local c=tostring(chainName or AL.selectedChain)
+        local ml=getML()
         local support=getgenv().SNHubProgression
         local priorKeep=support and support.keepEquippedRod
         local priorDist=support and support.disturbanceContext
+        local priorLiveHunts=ml and ml.liveHunts
         if support then support.keepEquippedRod=true support.disturbanceContext=nil end
+        if ml then ml.liveHunts=false end
         if SN.Flags.InfiniteOxygen and not SN.Flags.InfiniteOxygen:Get() then pcall(function() SN.Flags.InfiniteOxygen:Set(true) end) end
         if SN.Flags.AntiColdImmunity and not SN.Flags.AntiColdImmunity:Get() then pcall(function() SN.Flags.AntiColdImmunity:Set(true) end) end
         if SN.Flags.AntiHeatImmunity and not SN.Flags.AntiHeatImmunity:Get() then pcall(function() SN.Flags.AntiHeatImmunity:Set(true) end) end
         local okRun,res1,res2=xpcall(function()
             if c=="All Layers (Full Auto)" then
                 local st=scanAllLayers()
-                local blockers={}
-                local function attempt(name,needed,fn)
-                    if not needed or not (activeFn() and alive()) then return end
-                    local ran,ok,why=pcall(fn)
-                    if not ran then table.insert(blockers,name..": "..tostring(ok))
-                    elseif not ok then table.insert(blockers,name..": "..tostring(why)) end
+                -- STRICT ORDERED PROGRESSION:
+                -- 1) If ANY incomplete Olympus god event (e.g. War Surge / Lamprey Hunt) is LIVE, stay 100% locked in Olympus!
+                local olympusLive,liveGod=hasActiveOlympusGodEvent(st)
+                if olympusLive then
+                    alSetAction("Wrath of Olympus",tostring(liveGod).." · Event Lock","Active Olympus event detected — staying strictly in Olympus (no Roslit/other chain jump)!")
+                    return solveOlympusLayer("",activeFn,state)
                 end
-                attempt("Olympus",not st.olympus.hades,function() return solveOlympusLayer("",activeFn,state) end)
-                attempt("Mariana's Veil",not st.mariana.gate,function() return solveMarianaLayer(activeFn,state) end)
-                attempt("The Deep",not st.deep.cusk,function() return solveDeepLayer(activeFn,state) end)
-                attempt("Cultist",not st.cultist.amulet,function() return solveCultistLayer(activeFn,state) end)
-                attempt("Tidefall",not st.tidefall.thalassar,function() return solveTidefallLayer(activeFn,state) end)
-                attempt("Northern",not st.northern.glacial,function() return solveNorthernLayer(activeFn,state) end)
-                local after=scanAllLayers()
-                local complete=after.done==after.total
-                return complete,complete and "All layer checkpoints are confirmed" or (#blockers>0 and table.concat(blockers," | ") or "Layer prerequisites remain; continue from confirmed state")
+                -- 2) Strictly focus on ONE incomplete layer chain in exact order (Olympus -> Mariana -> Deep -> Cultist -> Tidefall -> Northern).
+                --    NEVER fall through to Mariana's Veil (Roslit Bay) while Olympus is still incomplete!
+                local ordered={
+                    {name="Olympus",done=st.olympus.hades==true,run=function() return solveOlympusLayer("",activeFn,state) end},
+                    {name="Mariana's Veil",done=st.mariana.gate==true,run=function() return solveMarianaLayer(activeFn,state) end},
+                    {name="The Deep",done=st.deep.cusk==true,run=function() return solveDeepLayer(activeFn,state) end},
+                    {name="Cultist",done=st.cultist.amulet==true,run=function() return solveCultistLayer(activeFn,state) end},
+                    {name="Tidefall",done=st.tidefall.thalassar==true,run=function() return solveTidefallLayer(activeFn,state) end},
+                    {name="Northern",done=st.northern.glacial==true,run=function() return solveNorthernLayer(activeFn,state) end},
+                }
+                for _,entry in ipairs(ordered) do
+                    if not (activeFn() and alive()) then return false,"Stopped" end
+                    if not entry.done then
+                        local ran,ok,why=pcall(entry.run)
+                        if not ran then return false,entry.name..": "..tostring(ok) end
+                        return ok,entry.name..": "..tostring(why)
+                    end
+                end
+                return true,"All layer checkpoints are confirmed"
             elseif c:find("Olympus",1,true) then
                 return solveOlympusLayer("",activeFn,state)
             elseif c:find("Mariana",1,true) then
@@ -27986,6 +28811,7 @@ local okAL,errAL=pcall(function()
             return false,"Unknown chain: "..c
         end,function(err) return tostring(err) end)
         if support then support.keepEquippedRod=priorKeep support.disturbanceContext=priorDist end
+        if ml then ml.liveHunts=priorLiveHunts end
         if not okRun then return false,tostring(res1) end
         return res1,res2
     end
@@ -29323,7 +30149,7 @@ local moduleOk,moduleErr=pcall(function()
         {
             id="Fabulous1",kind="unlock",label="Stage 1/4: Fabulous Beginnings",npc="Fabulous Deity",
             objectives={
-                {idx=1,fish="Handfish",count=2,shiny=true,sparkling=true,zone="Mushgrove",rods={"Destiny Rod","Fabulous Rod","Ethereal Prism Rod","Seraphic Rod"},totems={"Shiny Totem","Sparkling Totem","Aurora Totem"},fav=true},
+                {idx=1,fish="Handfish",count=2,shiny=true,sparkling=true,appraisable=true,zone="Mushgrove",rods={"Destiny Rod","Fabulous Rod","Ethereal Prism Rod","Seraphic Rod"},totems={"Shiny Totem","Sparkling Totem","Aurora Totem"},fav=true},
                 {idx=2,fish="Mutated Shark",count=1,mutation="Sunken",zone="The Depths",rods={"Sunken Rod"},totems={"Aurora Totem"},fav=true},
                 {idx=3,fish="Frozen Walnut",count=1,sparkling=true,mutation="Nova",zone="Overgrowth Caves",rods={"Rod of the Cosmos","Destiny Rod"},totems={"Starfall Totem","Sparkling Totem"},fav=true},
             },
@@ -29361,7 +30187,7 @@ local moduleOk,moduleErr=pcall(function()
         {
             id="Fabulous Rod/FabulousRod2-MASTERY",kind="mastery",label="Mastery 2/3: Style & Substance",
             objectives={
-                {idx=1,fish="Any Shiny+Sparkling Fish",anyFish=true,count=10,shiny=true,sparkling=true,zone="Moosewood",rods={"Fabulous Rod"},totems={"Shiny Totem","Sparkling Totem"},fav=false},
+                {idx=1,fish="Any Shiny+Sparkling Fish",anyFish=true,count=10,shiny=true,sparkling=true,appraisable=true,zone="Moosewood",rods={"Fabulous Rod"},totems={"Shiny Totem","Sparkling Totem"},fav=false},
             },
         },
         {
@@ -29407,6 +30233,7 @@ local moduleOk,moduleErr=pcall(function()
         autoTotems=true,
         autoFav=true,
         autoSurvival=true,
+        autoAppraise=true,
         boatControl=true,
         serial=0,
         lastCatch="-",
@@ -29857,25 +30684,96 @@ local moduleOk,moduleErr=pcall(function()
         return false,"NPC dialog helper unavailable"
     end
 
+    local fabMutTable=nil
+    pcall(function()
+        local m=mobileSupport.requireIsolated(RS.shared.modules.fishing.mutations)
+        fabMutTable=type(m)=="table" and (m.Mutations or m) or nil
+    end)
+
+    local function fabIsAppraisableObj(obj)
+        if not (obj and (obj.mutation or obj.shiny or obj.sparkling)) then return false end
+        if obj.mutation and obj.mutation~="" then
+            if type(fabMutTable)=="table" then
+                local mDef=fabMutTable[obj.mutation]
+                if not mDef then
+                    local wantL=fabNormMut(obj.mutation)
+                    for k,v in pairs(fabMutTable) do
+                        if fabNormMut(k)==wantL then mDef=v break end
+                    end
+                end
+                if type(mDef)=="table" then
+                    return (tonumber(mDef.Chance) or 0)>0
+                end
+            end
+            return obj.appraisable==true
+        end
+        return (obj.shiny==true or obj.sparkling==true)
+    end
+
+    local function fabPickBaseAppraiseFish(obj)
+        local inv=fabDc and fabDc.InventoryReplicator and fabDc.InventoryReplicator.Data and fabDc.InventoryReplicator.Data.Inventory
+        if type(inv)~="table" then return nil end
+        local targetLow=string.lower(tostring(obj.fish or ""))
+        for _,entry in pairs(inv) do
+            if type(entry)=="table" and type(entry.name)=="string" then
+                local sub=type(entry.sub)=="table" and entry.sub or {}
+                if sub.Favourited~=true then
+                    local isFish=hubState.library and hubState.library.fish and hubState.library.fish[entry.name]~=nil
+                    local nameOk=(obj.anyFish and isFish) or (not obj.anyFish and string.lower(entry.name)==targetLow)
+                    if nameOk then
+                        local okS=(not obj.shiny) or sub.Shiny==true
+                        local okSp=(not obj.sparkling) or sub.Sparkling==true
+                        local okM=(not obj.mutation) or fabNormMut(sub.Mutation)==fabNormMut(obj.mutation)
+                        if not (okS and okSp and okM) then
+                            return entry.name
+                        end
+                    end
+                end
+            end
+        end
+        return nil
+    end
+
     local function fabRouteAndFish(stage,obj,activeFn)
         local ml=getgenv().SNHubMasterlineML
-        -- 1. Enable full survival immunities (Oxygen / Cold / Heat) so harsh Fabulous zones never kill you!
+        -- 1. Enable full survival immunities (Oxygen / Cold / Heat) so harsh Fabulous zones never stop you!
         if F.autoSurvival then
             if SN.Flags.InfiniteOxygen and not SN.Flags.InfiniteOxygen:Get() then pcall(function() SN.Flags.InfiniteOxygen:Set(true) end) end
             if SN.Flags.AntiColdImmunity and not SN.Flags.AntiColdImmunity:Get() then pcall(function() SN.Flags.AntiColdImmunity:Set(true) end) end
             if SN.Flags.AntiHeatImmunity and not SN.Flags.AntiHeatImmunity:Get() then pcall(function() SN.Flags.AntiHeatImmunity:Set(true) end) end
             if type(getgenv().SNHubEquipSurvival)=="function" then pcall(getgenv().SNHubEquipSurvival) end
         end
-        -- 1B. Smart Auto Appraise if this is an appraisable turn-in target (e.g. Shiny + Mosaic Whale Shark) and base fish is already owned!
-        if obj.appraisable and ml and type(ml.appraiseForRod)=="function" then
-            local haveExact=fabCountMatchingInventory(obj)
-            if haveExact<obj.count and ml.countItem(obj.fish)>0 then
-                fabStatus:SetText("Auto Fabulous Rod: Smart Appraising "..obj.fish.." -> "..fabFormatObj(obj))
-                fabUpdateWork(stage.label,fabFormatObj(obj),"Moosewood Appraiser","Auto Appraising caught "..obj.fish.." to required Shiny/Sparkling + Mutation...")
-                local okAp,whyAp=ml.appraiseForRod(obj.fish,obj.mutation or "",activeFn,nil,{shiny=obj.shiny==true,sparkling=obj.sparkling==true})
+        -- 1B. Instant Persistent-Session Auto Appraise for ANY appraisable Fabulous target (Shiny+Sparkling Handfish, Shiny+Mosaic Whale Shark, Mastery Shiny+Sparkling, etc.)!
+        local canAppraise=F.autoAppraise and fabIsAppraisableObj(obj) and ml and type(ml.appraiseForRod)=="function"
+        if canAppraise then
+            while activeFn() and alive() do
+                local curObjVal=fabObjectiveVal(stage.id,obj.idx)
+                local haveExact=fabCountMatchingInventory(obj)
+                if (curObjVal and curObjVal>=obj.count) or (obj.returnNpc and haveExact>=obj.count) then return true end
+                if not obj.returnNpc and not curObjVal and haveExact>=obj.count then return true end
+                local baseFish=fabPickBaseAppraiseFish(obj)
+                if not baseFish then break end
+                fabStatus:SetText("Auto Fabulous [Instant Appraise]: "..baseFish.." -> "..fabFormatObj(obj))
+                fabUpdateWork(stage.label,fabFormatObj(obj),"Moosewood Appraiser (Instant Persistent)","Instant Appraising "..baseFish.." until target Shiny/Sparkling/Mutation hits...")
+                local okAp,whyAp=ml.appraiseForRod(baseFish,obj.mutation or "",activeFn,nil,{
+                    shiny=obj.shiny==true,
+                    sparkling=obj.sparkling==true,
+                    allowEvenIfMlOff=true,
+                    maxRolls=(obj.shiny and obj.sparkling) and 600 or 450,
+                    onProgress=function(rolls,maxR,rps,curDesc,reqLbl)
+                        fabStatus:SetText(string.format("Auto Fabulous [Instant Appraise %s]: #%d/%d (%.1f/s) · %s",baseFish,rolls,maxR,rps,tostring(curDesc)))
+                        fabUpdateWork(stage.label,fabFormatObj(obj),"Moosewood Appraiser (Zero Exit)",string.format("Roll %d/%d (%.1f/s) · Target [%s] · Now [%s]",rolls,maxR,rps,tostring(reqLbl),tostring(curDesc)))
+                    end,
+                })
                 fabFavouriteMatching(obj)
-                if okAp or fabCountMatchingInventory(obj)>=obj.count then return true end
+                if not okAp then
+                    fabStatus:SetText("Auto Fabulous Appraise: "..tostring(whyAp))
+                    break
+                end
             end
+            local curObjVal2=fabObjectiveVal(stage.id,obj.idx)
+            local haveExact2=fabCountMatchingInventory(obj)
+            if (curObjVal2 and curObjVal2>=obj.count) or (obj.returnNpc and haveExact2>=obj.count) then return true end
         end
         -- 2. Select & equip optimal mutation rod
         local chosenRod,isOptimal=fabPickBestRod(obj)
@@ -29942,8 +30840,8 @@ local moduleOk,moduleErr=pcall(function()
             if curObjVal and curObjVal>=obj.count then break end
             local curInv=fabCountMatchingInventory(obj)
             if obj.returnNpc and curInv>=obj.count then break end
-            -- If appraisable target caught in base form, break immediately to appraise it!
-            if obj.appraisable and ml and ml.countItem(obj.fish)>0 and curInv<obj.count then break end
+            -- If appraisable target caught in base form, break immediately to Instant Appraise it!
+            if canAppraise and fabPickBaseAppraiseFish(obj)~=nil then break end
             if curInv>startInv then
                 F.lastCatch=obj.fish.." ("..tostring(curInv)..")"
                 startInv=curInv
@@ -30034,6 +30932,7 @@ local moduleOk,moduleErr=pcall(function()
         Flag="FabulousCustomObjective",
         Callback=function(v) F.customTarget=tostring(v) end,
     })
+    fabCtrlCard:CreateToggle({Name="Instant Auto Appraise Mutated/Shiny Fish",Default=true,Flag="FabAutoAppraise",Callback=function(on) F.autoAppraise=on==true end})
     fabCtrlCard:CreateToggle({Name="Auto Equip Optimal Mutation Rod",Default=true,Flag="FabAutoEquipRod",Callback=function(on) F.autoEquipRod=on==true end})
     fabCtrlCard:CreateToggle({Name="Auto Use Owned Buff Totems",Default=true,Flag="FabAutoTotems",Callback=function(on) F.autoTotems=on==true end})
     fabCtrlCard:CreateToggle({Name="Auto Favourite Quest Fish",Default=true,Flag="FabAutoFav",Callback=function(on) F.autoFav=on==true end})
@@ -30536,6 +31435,19 @@ local function autoBuySpecificTotem(totemName,amount,poiName,fallbackPos)
 end
 
 local function autoBuyAurora()
+    local adv=getgenv().SNHubTotemAdv
+    if adv and type(adv.scanAuroraStock)=="function" then
+        local okS,st=pcall(adv.scanAuroraStock)
+        if okS and type(st)=="table" then
+            if st.totalInStock>0 and type(adv.buyAuroraNow)=="function" then
+                local n=adv.buyAuroraNow(alive,false)
+                if tonumber(n) and n>0 then return true,"Bought +"..tostring(n).." Aurora Totem from in-stock shop" end
+            end
+            if st.vertigoSoldOut then
+                return false,"No Aurora Totem stock available (Vertigo sold out; waiting for Daily/Kaito/Black Market restock)"
+            end
+        end
+    end
     return autoBuySpecificTotem("Aurora Totem",autoAuroraBuyAmount,"Vertigo",Vector3.new(-100.7467,-492.9011,1053.5024))
 end
 
@@ -31015,84 +31927,208 @@ do
         end
     end})
 
-    local function runBuyAllAuroraStockOnce(activeFn)
-        local c=player.Character
-        local root=c and c:FindFirstChild("HumanoidRootPart")
-        local savedCF=root and root.CFrame or nil
-        local boughtAny=0
-        local wasFishing=(autoFishingToggle and autoFishingToggle:Get()==true)
+    local function readPurchasedAuroraTotems()
+        local out={}
+        pcall(function()
+            local dc=mobileSupport.requireIsolated(RS.client.legacyControllers.DataController)
+            local tbl=dc and dc.PlayerDataReplicator and dc.PlayerDataReplicator:TryIndex({"PurchasedAuroraTotems"})
+            if type(tbl)=="table" then out=tbl end
+        end)
+        if next(out)==nil then
+            pcall(function()
+                local rep=mobileSupport.requireIsolated(RS.packages.Replion).Client:GetReplion("Data")
+                local tbl=rep and rep:Get("PurchasedAuroraTotems")
+                if type(tbl)=="table" then out=tbl end
+            end)
+        end
+        return out
+    end
 
-        -- 1. Check Daily Shop for Aurora Totem stock (instant remote buy, no TP needed!)
+    local function scanAuroraStockStatus()
+        local res={daily={},kaito={},blackMarket={},worldStands={},totalInStock=0,dailySeen=false,dailySoldOut=false,vertigoSoldOut=false}
+        -- 1. Daily Shop (read-only UI scan, 0 TP)
         pcall(function()
             local pg=player:FindFirstChild("PlayerGui")
             local ds=pg and pg:FindFirstChild("hud") and pg.hud:FindFirstChild("safezone") and pg.hud.safezone:FindFirstChild("DailyShop")
             local list=ds and ds:FindFirstChild("List")
-            local buyRE=net:FindFirstChild("RE/DailyShop/Purchase")
-            if list and buyRE then
+            if list then
                 for _,item in ipairs(list:GetChildren()) do
                     if item:IsA("GuiObject") and item.Name~="Sample" and item.Name~="Template" then
-                        local lbl=item:FindFirstChild("Label")
-                        local sold=item:FindFirstChild("SoldOut") or item:FindFirstChild("OutOfStock")
-                        local isSold=(item:GetAttribute("SoldOut")==true) or (sold and sold:IsA("GuiObject") and sold.Visible)
-                        if not isSold and lbl and lbl:IsA("TextLabel") and string.find(string.lower(lbl.Text),"aurora totem",1,true) then
-                            pcall(function() buyRE:FireServer(item.Name) end)
-                            boughtAny+=1
-                            task.wait(0.35)
+                        local lbl=item:FindFirstChild("Label") or item:FindFirstChild("Label",true)
+                        if lbl and lbl:IsA("TextLabel") and string.find(string.lower(lbl.Text),"aurora totem",1,true) then
+                            res.dailySeen=true
+                            local sold=item:FindFirstChild("SoldOut") or item:FindFirstChild("OutOfStock") or item:FindFirstChild("SoldOut",true) or item:FindFirstChild("OutOfStock",true)
+                            local isSold=(item:GetAttribute("SoldOut")==true) or (item:GetAttribute("OutOfStock")==true) or (sold and sold:IsA("GuiObject") and sold.Visible)
+                            if isSold then
+                                res.dailySoldOut=true
+                            else
+                                table.insert(res.daily,{key=item.Name,qty=1})
+                                res.totalInStock+=1
+                            end
                         end
                     end
                 end
             end
         end)
-
-        -- 2. Check Kaito Shop for Aurora Totem stock (buy all remaining stock!)
+        -- 2. Kaito Shop (read-only RF/KaitosShop/GetState, 0 TP)
         pcall(function()
             local getSt=net:FindFirstChild("RF/KaitosShop/GetState")
-            local buyRF=net:FindFirstChild("RF/KaitosShop/Purchase")
-            if getSt and buyRF then
+            if getSt then
                 local okS,st=pcall(function() return getSt:InvokeServer() end)
                 if okS and type(st)=="table" and type(st.Items)=="table" then
                     for slotKey,it in pairs(st.Items) do
                         local nm=string.lower(tostring(it.displayName or it.name or it.id or ""))
                         local rem=tonumber(it.remaining) or 0
                         if rem>0 and string.find(nm,"aurora totem",1,true) then
-                            pcall(function() buyRF:InvokeServer(tostring(slotKey),rem) end)
-                            boughtAny+=rem
-                            task.wait(0.35)
+                            table.insert(res.kaito,{slotKey=tostring(slotKey),qty=rem})
+                            res.totalInStock+=rem
                         end
                     end
                 end
             end
         end)
+        -- 3. Black Market (read-only UI scan, 0 TP)
+        pcall(function()
+            local pg=player:FindFirstChild("PlayerGui")
+            local bm=pg and pg:FindFirstChild("hud") and pg.hud:FindFirstChild("safezone") and pg.hud.safezone:FindFirstChild("BlackMarket")
+            local list=bm and bm:FindFirstChild("List")
+            if list then
+                for _,c in ipairs(list:GetChildren()) do
+                    if c:IsA("GuiObject") and c.Name~="Sample" and c.Name~="Template" and not c:IsA("UILayout") then
+                        local prev=c:FindFirstChild("ItemPreview") or c
+                        local hdr=prev:FindFirstChild("ItemHeader")
+                        local titleLbl=(hdr and hdr:FindFirstChild("ItemTitle")) or prev:FindFirstChild("ItemTitle",true) or prev:FindFirstChild("Label",true)
+                        local nm=titleLbl and titleLbl:IsA("TextLabel") and string.lower(titleLbl.Text) or ""
+                        if string.find(nm,"aurora totem",1,true) then
+                            local oosLbl=prev:FindFirstChild("OutOfStock") or prev:FindFirstChild("OutOfStock",true)
+                            local isOos=(c:GetAttribute("Expired")==true) or (c:GetAttribute("OutOfStock")==true) or (oosLbl and oosLbl:IsA("GuiObject") and oosLbl.Visible)
+                            if not isOos then
+                                table.insert(res.blackMarket,{key=c.Name,qty=1})
+                                res.totalInStock+=1
+                            end
+                        end
+                    end
+                end
+            end
+        end)
+        -- 4. Vertigo / World Aurora Totem Stock Check (ONLY count genuinely unpurchased, enabled stands; NEVER blind TP!)
+        local purchased=readPurchasedAuroraTotems()
+        res.vertigoSoldOut=(purchased["vertigo2"]==true or purchased["vertigo1"]==true or purchased["vertigo"]==true)
+        pcall(function()
+            local inter=workspace:FindFirstChild("world") and workspace.world:FindFirstChild("interactables")
+            if inter then
+                for _,ch in ipairs(inter:GetChildren()) do
+                    if string.find(string.lower(ch.Name),"aurora totem",1,true) then
+                        local id=tostring(ch:GetAttribute("Id") or "")
+                        local pr=ch:FindFirstChildWhichIsA("ProximityPrompt",true)
+                        if pr and pr.Enabled and (id=="" or purchased[id]~=true) then
+                            local pos=ch:GetPivot().Position
+                            table.insert(res.worldStands,{id=id,model=ch,prompt=pr,pos=pos})
+                            res.totalInStock+=1
+                        end
+                    end
+                end
+            end
+        end)
+        return res
+    end
 
-        -- 3. Vertigo Aurora Totem Stand (RF/AuroraTotem/Purchase + native stand buy) -> TP -> Buy All Stock -> TP Back!
+    local vertigoEmptyUntil=0
+    local function runBuyAllAuroraStockOnce(activeFn,manualForce)
+        local c=player.Character
+        local root=c and c:FindFirstChild("HumanoidRootPart")
+        local savedCF=root and root.CFrame or nil
+        local boughtAny=0
+        local wasFishing=(autoFishingToggle and autoFishingToggle:Get()==true)
+        local stock=scanAuroraStockStatus()
+
+        -- 1. Daily Shop remote buy (0 TP!)
+        if #stock.daily>0 then
+            local buyRE=net:FindFirstChild("RE/DailyShop/Purchase")
+            if buyRE then
+                for _,entry in ipairs(stock.daily) do
+                    if activeFn and not activeFn() then break end
+                    local before=ownedTotemCount("Aurora Totem")
+                    pcall(function() buyRE:FireServer(entry.key) end)
+                    task.wait(0.4)
+                    local after=ownedTotemCount("Aurora Totem")
+                    boughtAny+=math.max(0,after-before)
+                end
+            end
+        end
+
+        -- 2. Kaito Shop remote buy (0 TP! Buys ALL remaining stock!)
+        if #stock.kaito>0 then
+            local buyRF=net:FindFirstChild("RF/KaitosShop/Purchase")
+            if buyRF then
+                for _,entry in ipairs(stock.kaito) do
+                    if activeFn and not activeFn() then break end
+                    local before=ownedTotemCount("Aurora Totem")
+                    pcall(function() buyRF:InvokeServer(entry.slotKey,entry.qty) end)
+                    task.wait(0.4)
+                    local after=ownedTotemCount("Aurora Totem")
+                    boughtAny+=math.max(0,after-before)
+                end
+            end
+        end
+
+        -- 3. Black Market remote buy (0 TP!)
+        if #stock.blackMarket>0 then
+            local buyRE=net:FindFirstChild("RE/BlackMarket/Purchase")
+            if buyRE then
+                for _,entry in ipairs(stock.blackMarket) do
+                    if activeFn and not activeFn() then break end
+                    local before=ownedTotemCount("Aurora Totem")
+                    pcall(function() buyRE:FireServer(entry.key) end)
+                    task.wait(0.4)
+                    local after=ownedTotemCount("Aurora Totem")
+                    boughtAny+=math.max(0,after-before)
+                end
+            end
+        end
+
+        -- 4. Physical World / Vertigo Stand: ONLY TP when confirmed unpurchased stock exists (NEVER blind-TP to Vertigo when out of stock!)
         local curAurora=ownedTotemCount("Aurora Totem")
         local needAmt=math.max(0,auroraTargetBuyAmt-curAurora)
-        if needAmt>0 and (not activeFn or activeFn()) then
+        local shouldCheckPhysical=(#stock.worldStands>0) or (manualForce==true and needAmt>0 and not stock.vertigoSoldOut and os.clock()>=vertigoEmptyUntil)
+        if shouldCheckPhysical and needAmt>0 and (not activeFn or activeFn()) then
             if wasFishing and autoFishingToggle then pcall(function() autoFishingToggle:Set(false) end) task.wait(0.2) end
-            advStatus:SetText("Aurora Stock: TP to Vertigo seller to buy x"..tostring(needAmt).."...")
-            local aurRF=net:FindFirstChild("RF/AuroraTotem/Purchase")
-            local okStand=false
-            if aurRF then
+            if #stock.worldStands>0 then
+                for _,st in ipairs(stock.worldStands) do
+                    if activeFn and not activeFn() then break end
+                    if ownedTotemCount("Aurora Totem")>=auroraTargetBuyAmt then break end
+                    advStatus:SetText("Aurora Stock: TP to in-stock stand ("..tostring(st.id~="" and st.id or "World")..") -> buying...")
+                    local before=ownedTotemCount("Aurora Totem")
+                    safeRequestStream(st.pos,0.6)
+                    pcall(teleportTo,st.pos+Vector3.new(0,2.5,3),st.pos.Y-35)
+                    task.wait(0.35)
+                    if st.prompt and st.prompt.Parent and st.prompt.Enabled then
+                        pcall(activatePrompt,st.prompt)
+                        if type(fireproximityprompt)=="function" then pcall(fireproximityprompt,st.prompt) end
+                        task.wait(0.55)
+                    end
+                    local after=ownedTotemCount("Aurora Totem")
+                    boughtAny+=math.max(0,after-before)
+                end
+            elseif manualForce==true and not stock.vertigoSoldOut then
+                advStatus:SetText("Aurora Stock: checking Vertigo stand (not sold out) for x"..tostring(needAmt).."...")
                 local before=ownedTotemCount("Aurora Totem")
+                local aurRF=net:FindFirstChild("RF/AuroraTotem/Purchase")
                 local vPos=Vector3.new(-100.7467,-492.9011,1053.5024)
                 safeRequestStream(vPos,0.6)
                 pcall(teleportTo,vPos,vPos.Y-35)
                 task.wait(0.35)
-                pcall(function() aurRF:InvokeServer(needAmt) end)
-                task.wait(0.45)
+                if aurRF then
+                    pcall(function() aurRF:InvokeServer(needAmt) end)
+                    task.wait(0.45)
+                end
                 local after=ownedTotemCount("Aurora Totem")
                 if after>before then
                     boughtAny+=(after-before)
-                    okStand=true
+                else
+                    -- Vertigo stand confirmed empty / unavailable: stop checking Vertigo for 10 minutes!
+                    vertigoEmptyUntil=os.clock()+600
                 end
-            end
-            if not okStand then
-                local prevAmt=autoAuroraBuyAmount
-                autoAuroraBuyAmount=needAmt
-                local okB=pcall(autoBuyAurora)
-                autoAuroraBuyAmount=prevAmt
-                local after2=ownedTotemCount("Aurora Totem")
-                if okB and after2>curAurora then boughtAny+=(after2-curAurora) end
             end
             -- Guaranteed TP back to exact original saved position!
             if savedCF and alive() then
@@ -31111,29 +32147,34 @@ do
             end
         end
         pcall(refreshTotemPanelUI)
-        return boughtAny
+        return boughtAny,stock
     end
 
     advTotemCard:CreateSlider({Name="Auto Buy Aurora Target Stock",Min=1,Max=50,Default=auroraTargetBuyAmt,Step=1,Flag="AutoBuyAuroraTargetAmt",Callback=function(n)
         auroraTargetBuyAmt=math.clamp(math.floor(tonumber(n) or 25),1,50)
     end})
-    advTotemCard:CreateButton({Name="Buy All Aurora Stock Now (TP -> Buy -> TP Back)",Callback=function()
+    advTotemCard:CreateButton({Name="Buy All Aurora Stock Now (Only If In Stock)",Callback=function()
         task.spawn(function()
-            local n=runBuyAllAuroraStockOnce(alive)
-            advStatus:SetText(n>0 and ("Bought +"..tostring(n).." Aurora Totem & returned to spot ✓") or "Aurora stock already full / none in shop")
-            SN:Notify({Title="Auto Buy Aurora Stock",Content=n>0 and ("Bought +"..tostring(n).." Aurora Totem and returned to your original spot!") or "Your Aurora stock is already at target (or shop has none left).",Duration=5})
+            local n,st=runBuyAllAuroraStockOnce(alive,true)
+            local summary=st and string.format("Daily:%s · Kaito:%d · BM:%d · Stands:%d",st.dailySoldOut and "SoldOut" or tostring(#st.daily),#st.kaito,#st.blackMarket,#st.worldStands) or ""
+            advStatus:SetText(n>0 and ("Bought +"..tostring(n).." Aurora Totem & returned to spot ✓") or ("No Aurora Totem in stock ("..summary..")"))
+            SN:Notify({Title="Auto Buy Aurora Stock",Content=n>0 and ("Bought +"..tostring(n).." Aurora Totem and returned to your original spot!") or ("No Aurora Totem stock available right now ("..summary..")."),Duration=5})
         end)
     end})
-    advTotemCard:CreateToggle({Name="Auto Buy Aurora When In Stock (TP -> Buy All -> TP Back)",Default=false,Flag="AutoBuyAuroraStock",Callback=function(on,active)
+    advTotemCard:CreateToggle({Name="Auto Buy Aurora When In Stock (0 TP When Empty)",Default=false,Flag="AutoBuyAuroraStock",Callback=function(on,active)
         autoBuyAuroraStockOn=on==true
         if not on then advStatus:SetText("Aurora Stock Watcher: OFF") return end
-        advStatus:SetText("Aurora Stock Watcher: ACTIVE (monitoring Shops & Vertigo)...")
+        advStatus:SetText("Aurora Stock Watcher: ACTIVE (monitoring Daily / Kaito / Black Market / Stands)...")
         while active() and alive() and autoBuyAuroraStockOn do
-            local ok,n=pcall(runBuyAllAuroraStockOnce,active)
+            local ok,n,st=pcall(runBuyAllAuroraStockOnce,active,false)
             if ok and tonumber(n) and n>0 then
                 advStatus:SetText("Bought +"..tostring(n).." Aurora Totem & returned to spot ✓")
             else
-                advStatus:SetText("Aurora Stock Watcher: ON · Owned x"..tostring(ownedTotemCount("Aurora Totem")).." / Target x"..tostring(auroraTargetBuyAmt))
+                local dStr=(st and st.dailySoldOut) and "SoldOut" or tostring(st and #st.daily or 0)
+                local kStr=tostring(st and #st.kaito or 0)
+                local bStr=tostring(st and #st.blackMarket or 0)
+                local wStr=tostring(st and #st.worldStands or 0)
+                advStatus:SetText(string.format("Aurora Watcher: ON · No Stock (Daily:%s · Kaito:%s · BM:%s · Stands:%s) · Owned x%d",dStr,kStr,bStr,wStr,ownedTotemCount("Aurora Totem")))
             end
             for _=1,15 do
                 if not (active() and alive() and autoBuyAuroraStockOn) then break end
@@ -31141,7 +32182,7 @@ do
             end
         end
     end})
-    getgenv().SNHubTotemAdv={refresh=refreshTotemPanelUI,buyAuroraNow=runBuyAllAuroraStockOnce}
+    getgenv().SNHubTotemAdv={refresh=refreshTotemPanelUI,buyAuroraNow=runBuyAllAuroraStockOnce,scanAuroraStock=scanAuroraStockStatus}
     task.defer(function() task.wait(0.8) if alive() then pcall(refreshTotemPanelUI) end end)
 end
 
